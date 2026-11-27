@@ -452,10 +452,19 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px soli
 .preview{display:flex;flex-direction:column;align-items:center;gap:10px}
 .preview img{width:100%;max-width:640px;height:auto;border-radius:6px;box-shadow:0 22px 44px -22px rgba(38,51,26,.45);background:#fff}
 .preview small{color:var(--ink-soft);font-size:.85rem;text-align:center}
-#designPanel,#listPanel{border-color:var(--accent)}
+.counter{margin-top:14px;display:inline-flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;padding:9px 16px;border:1.5px solid var(--accent);border-radius:999px;background:var(--panel);color:var(--ink);font:inherit;font-size:1.05rem;cursor:pointer;text-align:left}
+.counter:hover{background:#fff}
+.counter:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+.counter b{font-size:1.35rem;color:var(--accent-deep);font-variant-numeric:tabular-nums}
+.counter-label{font-size:.72rem;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-soft)}
+.counter.bump b{animation:bump .5s ease}
+@keyframes bump{40%{color:#c2185b}}
+@media (prefers-reduced-motion:reduce){.counter.bump b{animation:none}}
+#designPanel,#listPanel,#arcPanel{border-color:var(--accent)}
 .guests{margin:0;padding:0 0 0 2.2em;max-height:260px;overflow:auto;border:1px solid var(--line);border-radius:8px;background:#fff}
 .guests li{padding:0}
-.guests button{display:flex;justify-content:space-between;gap:10px;width:100%;text-align:left;font:inherit;font-size:1rem;padding:9px 10px;border:0;border-bottom:1px solid #eef2e7;background:none;color:var(--ink);cursor:pointer}
+.guests button,.guests .row{display:flex;justify-content:space-between;gap:10px;width:100%;text-align:left;font:inherit;font-size:1rem;padding:9px 10px;border:0;border-bottom:1px solid #eef2e7;background:none;color:var(--ink);cursor:pointer}
+.guests .row{cursor:default}
 .guests button:hover,.guests button[aria-current]{background:rgba(63,94,28,.08)}
 .guests button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .guests small{color:var(--ink-soft);white-space:nowrap}
@@ -485,6 +494,12 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
     <header>
       <h1>Wedding invitation cards</h1>
       <p>Type a guest's name and how many people the card admits, then save or send the card.</p>
+      <button class="counter" id="counter" type="button" aria-live="polite" title="See the invited guests record">
+        <span class="counter-label">Invited so far</span>
+        <span><b id="countGuests">0</b> <span id="countGuestsWord">guests</span></span>
+        <span aria-hidden="true">&middot;</span>
+        <span><b id="countPeople">0</b> <span id="countPeopleWord">people</span></span>
+      </button>
     </header>
     <form class="panel" id="form">
       <div class="field">
@@ -494,6 +509,10 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
       <div class="field" id="admitsField">
         <label for="admits">Card admits (persons)</label>
         <input id="admits" type="text" inputmode="numeric" pattern="[0-9]*" value="2" maxlength="6" autocomplete="off">
+      </div>
+      <div class="field" id="senderField">
+        <label for="sender">Your name (kept in the guest record)</label>
+        <input id="sender" type="text" autocomplete="name" placeholder="e.g. Christine">
       </div>
       <button class="btn" id="saveBtn" type="submit">Save as PDF</button>
       <button class="btn ghost" id="picBtn" type="button">Save as picture</button>
@@ -523,6 +542,21 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
       <div class="status" id="listStatus" role="status"></div>
       <button class="btn ghost" id="listClose" type="button">Close</button>
       <p class="hint">Tap a guest to see their card. The list stays on this device and is forgotten when the page is closed.</p>
+    </section>
+
+    <button class="link-btn" id="arcOpen" type="button">Invited guests record</button>
+
+    <section class="panel" id="arcPanel" hidden>
+      <h2>Invited guests record</h2>
+      <p class="hint" id="arcSummary"></p>
+      <ol class="guests" id="arcList"></ol>
+      <button class="btn" id="arcDownload" type="button">Download record (CSV)</button>
+      <button class="btn ghost" id="arcMergePick" type="button">Add a record from another device</button>
+      <input id="arcMergeFile" type="file" accept=".csv,text/csv" multiple hidden>
+      <div class="status" id="arcStatus" role="status"></div>
+      <button class="btn ghost" id="arcClose" type="button">Close</button>
+      <p class="hint">Every card saved or sent from this browser is added here, one line per guest. The record stays on this device, so download it now and then to keep a copy. Each person making cards can send you their CSV file, and "Add a record from another device" combines them into one complete list.</p>
+      <button class="link-btn" id="arcClear" type="button" hidden>Clear this record (admin)</button>
     </section>
 
     <button class="link-btn" id="designOpen" type="button">Use my own design</button>
@@ -576,6 +610,49 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
   function trackCard(action){
     track(action + ': ' + (nameIn.value.trim() || 'guest') + ' (admits ' + (admitIn.value.trim() || '-') + ')', action);
   }
+
+  // ---------- record of invited guests (CSV archive) ----------
+  // Every card saved or sent is added to a record kept in this browser (localStorage), one entry per guest.
+  // "Download record (CSV)" saves it as a file for Excel or Google Sheets. Records from other devices
+  // can be merged in by adding their CSV files, so one device can hold the complete archive.
+  var ARCHIVE_KEY = 'invited-archive', SENDER_KEY = 'invited-sender', MERGED_KEY = 'invited-merged';
+  var CSV_HEAD = ['Guest name', 'Admits', 'First sent', 'Last sent', 'Times sent', 'How (last)', 'Sent by (last)', 'Sent by (all)'];
+  var senderIn = document.getElementById('sender');
+  function store(key, val){
+    try{ if(val === undefined) return localStorage.getItem(key); localStorage.setItem(key, val); return true; }catch(e){ return null; }
+  }
+  function loadJson(key, empty){ try{ return JSON.parse(store(key) || 'null') || empty; }catch(e){ return empty; } }
+  function archive(){ return loadJson(ARCHIVE_KEY, {}); }
+  function guestKey(name){ return String(name || '').replace(/\s+/g, ' ').trim().toLowerCase(); }
+  function joinNames(a, b){
+    var all = String(a || '').split(', ').filter(String);
+    String(b || '').split(', ').forEach(function(n){ n = n.trim(); if(n && all.indexOf(n) < 0) all.push(n); });
+    return all.join(', ');
+  }
+  // Adds one sending (or a merged row) to the guest's entry.
+  function addEntry(arc, e){
+    var k = guestKey(e.name); if(!k) return;
+    var r = arc[k];
+    if(!r){ arc[k] = {name: e.name, admits: e.admits || '', first: e.first, last: e.last, times: e.times || 1, how: e.how || '', by: e.by || '', all: e.all || e.by || ''}; return; }
+    if(e.first && (!r.first || e.first < r.first)) r.first = e.first;
+    if(e.last && (!r.last || e.last >= r.last)){ r.last = e.last; r.how = e.how || r.how; if(e.by) r.by = e.by; if(e.admits) r.admits = e.admits; }
+    else if(!r.admits && e.admits) r.admits = e.admits;
+    r.times = (r.times || 0) + (e.times || 1);
+    r.all = joinNames(r.all, e.all || e.by);
+  }
+  // how: 'PDF', 'Picture', 'Shared', 'Guest list, one PDF', ...
+  function recordGuests(list, how){
+    if(!list.length) return;
+    var arc = archive(), by = senderIn.value.trim(), at = new Date().toISOString();
+    list.forEach(function(g){ if(g.name) addEntry(arc, {name: g.name, admits: g.admits, first: at, last: at, how: how, by: by}); });
+    if(!store(ARCHIVE_KEY, JSON.stringify(arc))) status.textContent += ' (This browser could not keep the guest record.)';
+    showArchive();
+  }
+  function recordCard(how){ recordGuests([{name: nameIn.value.trim(), admits: admitIn.value.trim()}], how); }
+  senderIn.value = store(SENDER_KEY) || '';
+  senderIn.addEventListener('input', function(){ store(SENDER_KEY, senderIn.value.trim()); });
+  // Ask the browser not to clear this site's storage when space runs low.
+  try{ if(navigator.storage && navigator.storage.persist) navigator.storage.persist(); }catch(e){}
 
   var FAM = {belleza:'"Belleza Embedded"', alex:'"Alex Brush Embedded"'};
 
@@ -685,6 +762,7 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
       if(!blob){ status.textContent = 'Could not create the file. Refresh the page and try again.'; return; }
       status.textContent = plainDownload(blob, baseName() + '.' + ext);
       trackCard(kind === 'pdf' ? 'save-pdf' : 'save-picture');
+      recordCard(kind === 'pdf' ? 'PDF' : 'Picture');
     });
   }
   var shareBtn = document.getElementById('shareBtn');
@@ -692,7 +770,7 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
     if(navigator.canShare && navigator.share && navigator.canShare({files:[new File([new Blob(['x'])],'t.jpg',{type:'image/jpeg'})]})) shareBtn.hidden = false;
   }catch(e){}
   function doShare(files){
-    navigator.share({files: files, title: baseName()}).then(function(){ status.textContent = 'Shared.'; trackCard('share'); },
+    navigator.share({files: files, title: baseName()}).then(function(){ status.textContent = 'Shared.'; trackCard('share'); recordCard('Shared'); },
       function(e){ status.textContent = (e && e.name === 'AbortError') ? 'Not shared.' : 'Sharing did not work here. Use Save as PDF instead.'; });
   }
   shareBtn.addEventListener('click', function(){
@@ -933,6 +1011,8 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
       }
       listStatus.textContent = msg;
       track(what + ': ' + GUESTS.length + ' cards', what);
+      recordGuests(GUESTS.map(function(g){ return {name: g.name, admits: g.admits.replace(/\D+/g, '')}; }),
+        kind === 'one' ? 'Guest list, one PDF' : ext === 'jpg' ? 'Guest list, pictures' : 'Guest list, PDFs');
     }).catch(function(){
       listStatus.textContent = 'Something went wrong while making the cards. Refresh the page and try again.';
     }).then(function(){ busy = false; draw(); });
@@ -950,6 +1030,174 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
   listZip.addEventListener('click', function(){ saveAll('zip'); });
   Array.prototype.forEach.call(document.querySelectorAll('input[name="listKind"]'), function(r){ r.addEventListener('change', updateListButtons); });
   updateListButtons();
+
+  // ---------- guest record panel ----------
+  var arcOpen = document.getElementById('arcOpen'), arcPanel = document.getElementById('arcPanel');
+  var arcSummary = document.getElementById('arcSummary'), arcList = document.getElementById('arcList');
+  var arcStatus = document.getElementById('arcStatus'), arcMergeFile = document.getElementById('arcMergeFile');
+  function rowsByLast(){
+    var arc = archive();
+    return Object.keys(arc).map(function(k){ return arc[k]; }).sort(function(a, b){ return (b.last || '').localeCompare(a.last || ''); });
+  }
+  function pad(n){ return (n < 10 ? '0' : '') + n; }
+  function localTime(iso){
+    var d = new Date(iso);
+    return isNaN(d) ? '' : d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+  }
+  function readTime(text){
+    var t = String(text || '').trim(); if(!t) return '';
+    var d = new Date(/^\d{4}-\d\d-\d\d \d/.test(t) ? t.replace(' ', 'T') : t);
+    return isNaN(d) ? '' : d.toISOString();
+  }
+  function showArchive(){
+    var rows = rowsByLast();
+    arcOpen.textContent = 'Invited guests record' + (rows.length ? ' (' + rows.length + ')' : '');
+    var people = rows.reduce(function(s, r){ return s + (parseInt(r.admits, 10) || 0); }, 0);
+    showCounter(rows.length, people);
+    if(arcPanel.hidden) return;
+    arcSummary.textContent = rows.length
+      ? rows.length + (rows.length === 1 ? ' guest' : ' guests') + ' invited, admitting ' + people + (people === 1 ? ' person' : ' people') + ' in total. Newest first.'
+      : 'No cards have been saved or sent from this browser yet.';
+    arcList.innerHTML = '';
+    arcList.hidden = !rows.length;
+    rows.forEach(function(r){
+      var li = document.createElement('li'), div = document.createElement('div');
+      div.className = 'row';
+      var a = document.createElement('span'); a.textContent = r.name;
+      var b = document.createElement('small');
+      b.textContent = (r.admits ? 'admits ' + r.admits : 'no admits') + ' · ' + localTime(r.last).slice(0, 10) + (r.times > 1 ? ' · ' + r.times + '×' : '');
+      div.appendChild(a); div.appendChild(b); li.appendChild(div); arcList.appendChild(li);
+    });
+  }
+  function csvCell(v){
+    v = String(v == null ? '' : v);
+    if(/^[=+\-@]/.test(v)) v = "'" + v;  // stops spreadsheets reading a name as a formula
+    return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
+  }
+  function archiveCsv(){
+    var lines = [CSV_HEAD.map(csvCell).join(',')];
+    rowsByLast().forEach(function(r){
+      lines.push([r.name, r.admits, localTime(r.first), localTime(r.last), r.times, r.how, r.by, r.all].map(csvCell).join(','));
+    });
+    return '﻿' + lines.join('\r\n') + '\r\n';
+  }
+  function rememberFile(text){
+    var seen = loadJson(MERGED_KEY, []), sum = crc32(new TextEncoder().encode(text.replace(/^﻿/, '')));
+    if(seen.indexOf(sum) >= 0) return false;
+    seen.push(sum); store(MERGED_KEY, JSON.stringify(seen.slice(-500))); return true;
+  }
+  function mergeCsv(text){
+    var rows = readCsv(text);
+    var head = (rows[0] || []).map(function(h){ return String(h).trim().toLowerCase(); });
+    var col = {}; CSV_HEAD.forEach(function(h){ col[h] = head.indexOf(h.toLowerCase()); });
+    if(col['Guest name'] < 0) return -1;
+    var arc = archive(), n = 0;
+    rows.slice(1).forEach(function(c){
+      function get(h){ var v = col[h] < 0 ? '' : String(c[col[h]] == null ? '' : c[col[h]]).trim(); return v.replace(/^'(?=[=+\-@])/, ''); }
+      var name = get('Guest name'); if(!name) return;
+      var last = readTime(get('Last sent')) || readTime(get('First sent'));
+      addEntry(arc, {name: name, admits: get('Admits').replace(/\D+/g, ''), first: readTime(get('First sent')) || last, last: last,
+        times: parseInt(get('Times sent'), 10) || 1, how: get('How (last)'), by: get('Sent by (last)'), all: get('Sent by (all)') || get('Sent by (last)')});
+      n++;
+    });
+    store(ARCHIVE_KEY, JSON.stringify(arc));
+    return n;
+  }
+
+  var counter = document.getElementById('counter'), lastCount = null;
+  function showCounter(guests, people){
+    document.getElementById('countGuests').textContent = guests;
+    document.getElementById('countGuestsWord').textContent = guests === 1 ? 'guest' : 'guests';
+    document.getElementById('countPeople').textContent = people;
+    document.getElementById('countPeopleWord').textContent = people === 1 ? 'person' : 'people';
+    if(lastCount !== null && lastCount !== guests + '/' + people){
+      counter.classList.remove('bump'); void counter.offsetWidth; counter.classList.add('bump');
+    }
+    lastCount = guests + '/' + people;
+  }
+  counter.addEventListener('click', function(){ if(arcPanel.hidden) arcOpen.click(); else arcPanel.scrollIntoView({behavior:'smooth', block:'start'}); });
+  arcOpen.addEventListener('click', function(){
+    arcOpen.hidden = true; arcPanel.hidden = false; arcStatus.textContent = ''; showArchive();
+    arcPanel.scrollIntoView({behavior:'smooth', block:'start'});
+  });
+  document.getElementById('arcClose').addEventListener('click', function(){ arcPanel.hidden = true; arcOpen.hidden = false; });
+  document.getElementById('arcDownload').addEventListener('click', function(){
+    var rows = rowsByLast();
+    if(!rows.length){ arcStatus.textContent = 'There is nothing in the record yet.'; return; }
+    var text = archiveCsv(), d = localTime(new Date().toISOString()).slice(0, 10);
+    rememberFile(text);  // so adding this same file back later does not count its guests twice
+    var who = senderIn.value.trim().replace(/[\\/:*?"<>|]+/g, '').slice(0, 40);
+    arcStatus.textContent = plainDownload(new Blob([text], {type:'text/csv;charset=utf-8'}), 'Invited guests' + (who ? ' - ' + who : '') + ' - ' + d + '.csv',
+      'Saved the record of ' + rows.length + ' guests. Check your Downloads. It opens in Excel, or in Google Sheets with File > Import.');
+    track('record: download ' + rows.length, 'record');
+  });
+  document.getElementById('arcMergePick').addEventListener('click', function(){ arcMergeFile.value = ''; arcMergeFile.click(); });
+  arcMergeFile.addEventListener('change', function(){
+    var files = Array.prototype.slice.call(arcMergeFile.files || []), added = 0, skipped = 0, bad = 0;
+    Promise.all(files.map(function(f){ return new Response(f).text().then(function(t){ return {name: f.name, text: t}; }); })).then(function(list){
+      list.forEach(function(f){
+        if(!rememberFile(f.text)){ skipped++; return; }
+        var n = mergeCsv(f.text);
+        if(n < 0) bad++; else added += n;
+      });
+      showArchive();
+      arcStatus.textContent = (added ? 'Added ' + added + ' lines to the record. Guests already in it were combined, not repeated.' : 'Nothing new was added.') +
+        (skipped ? ' ' + skipped + (skipped === 1 ? ' file was' : ' files were') + ' already added before, so ' + (skipped === 1 ? 'it was' : 'they were') + ' skipped.' : '') +
+        (bad ? ' ' + bad + (bad === 1 ? ' file is' : ' files are') + ' not a guest record (no "Guest name" column).' : '');
+    }).catch(function(){ arcStatus.textContent = 'That file could not be read.'; });
+  });
+  // Clearing is for the admin only: the link shows only when the page address ends in #admin, and it asks
+  // for the admin PIN. Only a salted SHA-256 hash of the PIN is in this file. This stops ordinary users;
+  // it is not real security, since anyone can still clear their browser's data.
+  var ADMIN_PIN_HASH = '14f9b17a8d60b2e2f8efd0fd1796e24be8029cc81889f9abdacc6f291f4cda4c';
+  var ADMIN_SALT = 'invitation-card-maker-admin:';
+  var arcClear = document.getElementById('arcClear'), pinTries = 0, pinWaitUntil = 0;
+  function sha256(text){
+    var b = new TextEncoder().encode(text), K = [], H = [], i, j;
+    function frac(x){ return (x - Math.floor(x)) * 4294967296 | 0; }
+    for(var n = 2, found = 0; found < 64; n++){
+      for(j = 2; j * j <= n; j++) if(n % j === 0) break;
+      if(j * j > n){ if(found < 8) H[found] = frac(Math.pow(n, 1/2)); K[found++] = frac(Math.pow(n, 1/3)); }
+    }
+    var len = b.length, words = new Array(((len + 9 + 63) >> 6) << 4).fill(0);
+    for(i = 0; i < len; i++) words[i >> 2] |= b[i] << (24 - (i % 4) * 8);
+    words[len >> 2] |= 0x80 << (24 - (len % 4) * 8);
+    words[words.length - 1] = len * 8;
+    function r(x, k){ return (x >>> k) | (x << (32 - k)); }
+    for(i = 0; i < words.length; i += 16){
+      var w = words.slice(i, i + 16), a = H.slice();
+      for(j = 0; j < 64; j++){
+        if(j >= 16){
+          var w15 = w[j-15], w2 = w[j-2];
+          w[j] = (w[j-16] + (r(w15,7) ^ r(w15,18) ^ (w15 >>> 3)) + w[j-7] + (r(w2,17) ^ r(w2,19) ^ (w2 >>> 10))) | 0;
+        }
+        var t1 = (a[7] + (r(a[4],6) ^ r(a[4],11) ^ r(a[4],25)) + ((a[4] & a[5]) ^ (~a[4] & a[6])) + K[j] + w[j]) | 0;
+        var t2 = ((r(a[0],2) ^ r(a[0],13) ^ r(a[0],22)) + ((a[0] & a[1]) ^ (a[0] & a[2]) ^ (a[1] & a[2]))) | 0;
+        a = [(t1 + t2) | 0].concat(a.slice(0, 7)); a[4] = (a[4] + t1) | 0;
+      }
+      for(j = 0; j < 8; j++) H[j] = (H[j] + a[j]) | 0;
+    }
+    return H.map(function(x){ return ('00000000' + (x >>> 0).toString(16)).slice(-8); }).join('');
+  }
+  function showAdmin(){ arcClear.hidden = location.hash !== '#admin'; }
+  window.addEventListener('hashchange', showAdmin);
+  showAdmin();
+  arcClear.addEventListener('click', function(){
+    if(Date.now() < pinWaitUntil){ arcStatus.textContent = 'Too many wrong PINs. Try again in a minute.'; return; }
+    var pin = prompt('Admin PIN, to clear the guest record on this device:');
+    if(pin === null) return;
+    if(sha256(ADMIN_SALT + pin.trim()) !== ADMIN_PIN_HASH){
+      if(++pinTries >= 3){ pinTries = 0; pinWaitUntil = Date.now() + 60000; }
+      arcStatus.textContent = 'Wrong PIN. Only the admin can clear the record.';
+      return;
+    }
+    pinTries = 0;
+    if(!confirm('Clear the whole guest record on this device? Download it first if you want to keep a copy.')) return;
+    store(ARCHIVE_KEY, '{}'); store(MERGED_KEY, '[]'); showArchive();
+    arcStatus.textContent = 'The record on this device is now empty.';
+    track('record: cleared by admin', 'record');
+  });
+  showArchive();
 
   // ---------- own design ----------
   // The user picks a picture of a finished card and drags two boxes onto its blanks. Box positions are
