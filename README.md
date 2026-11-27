@@ -2,7 +2,8 @@
 
 A single-file wedding invitation card maker. Open `index.html` in a web browser (works offline on phones and computers), type a guest's name and how many people the card admits, then save the card as a PDF or picture, or share it.
 
-- The file ships with placeholder wording (dummy names, venue, date and contacts) and a simple placeholder card background drawn in code.
-- "Edit card wording" changes the text on cards saved in that session; edits are not kept after the page is refreshed.
-- Activity is counted with GoatCounter (https://eventcards.goatcounter.com): page visits, cards saved or shared (with guest name and admits count) and wording edits.
+- The card is the picture in `cards/Mark.jpg`, embedded in `index.html` so the page works offline. The guest name is written between "...WITH GREAT PLEASURE INVITE" and the divider line, and the number on the "______ person(s)" blank. To change the card, replace the embedded `CARD_JPG` picture and adjust `NAME` / `ADMIT` (picture pixels) in the script.
+- "Make cards from an Excel guest list" reads an Excel (.xlsx) or CSV file with a Name column and an Admits column (first sheet; headings like "Guest name", "Persons" or "Pax" also work, and without headings column A is the name and B the admits). Tap a guest to preview their card, choose PDF or Picture (JPG), then save: as PDF, every card in one PDF (one page per guest) or a ZIP with a PDF for each guest; as Picture, a ZIP with a JPG for each guest. The file is read in the browser with no extra library and is never uploaded. Old .xls files must be saved as .xlsx first.
+- "Use my own design" lets someone choose a picture (JPG or PNG) of a finished card and drag a "Guest name" box and an "Admits" box onto its blank spaces, with a choice of font and colour. Cards are then saved in the picture's own shape. The picture never leaves the device; it is shrunk to at most 2480 pixels on the longer side and kept in the browser's IndexedDB with the box positions, so it is still there next time. "Back to the standard card" removes it.
+- Activity is counted with GoatCounter (https://eventcards.goatcounter.com): page visits, cards saved or shared (with guest name and admits count).
 - jsPDF 2.5.1 and the Alex Brush and Belleza fonts are embedded, so no network access is needed.
