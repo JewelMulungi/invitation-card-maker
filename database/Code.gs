@@ -14,7 +14,9 @@
  * POST (from the page): {"rows":[{id, at, name, admits, how, by, device, times}]}
  *   Rows whose id is already in Sends are skipped, so a retry never adds a card twice.
  * POST {"action":"delete", "pin":"...", "names":["..."]} (admin, from the page): removes every row in Sends
- *   for those guests and rebuilds Guests. Needs the admin PIN; three wrong PINs lock it for a minute.
+ *   for those guests and rebuilds Guests. Needs the admin passphrase; three wrong tries lock it for a minute.
+ * POST {"action":"check", "pin":"..."} (admin): {ok:true} when the passphrase is right.
+ *   The passphrase is set in the Sheet with Invitations (admin) > Set admin passphrase.
  * GET: {"ok":true, "guests":N, "people":N} - totals only; guest names are never sent out.
  */
 
@@ -29,6 +31,11 @@ function doPost(e) {
   try {
     var body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     if (body.action === 'delete') { lock.waitLock(30000); return json_(deleteGuests_(body)); }
+    if (body.action === 'check') {
+      lock.waitLock(30000);
+      var p = PropertiesService.getScriptProperties();
+      return json_(pinOk_(p, String(body.pin || '')) ? {ok: true} : {ok: false, error: pinError_(p)});
+    }
     var rows = Array.isArray(body.rows) ? body.rows.slice(0, MAX_ROWS) : [];
     lock.waitLock(30000);
     var sh = sheet_(SENDS, SEND_HEAD);
@@ -63,7 +70,7 @@ function doPost(e) {
 function deleteGuests_(body) {
   var props = PropertiesService.getScriptProperties();
   if (!pinOk_(props, String(body.pin || ''))) {
-    return {ok: false, error: Date.now() < Number(props.getProperty('pinLockedUntil') || 0) ? 'locked' : 'pin'};
+    return {ok: false, error: pinError_(props)};
   }
   var keys = {};
   (Array.isArray(body.names) ? body.names : []).forEach(function (n) { var k = key_(text_(n, 200)); if (k) keys[k] = true; });
@@ -83,14 +90,20 @@ function deleteGuests_(body) {
   return {ok: true, deleted: deleted, totals: totals_()};
 }
 
-// Checks the admin PIN; three wrong PINs lock it for a minute.
+// Checks the admin passphrase against Script Properties. No passphrase set = admin actions are off.
 function pinOk_(props, pin) {
+  var hash = props.getProperty('adminPassHash'), salt = props.getProperty('adminPassSalt');
+  if (!hash || !salt) return false;
   if (Date.now() < Number(props.getProperty('pinLockedUntil') || 0)) return false;
-  if (sha256_(ADMIN_SALT + pin.trim()) === ADMIN_PIN_HASH) { props.setProperty('pinTries', '0'); return true; }
+  if (sha256_(salt + String(pin).trim()) === hash) { props.setProperty('pinTries', '0'); return true; }
   var tries = Number(props.getProperty('pinTries') || 0) + 1;
   if (tries >= 3) { props.setProperty('pinLockedUntil', String(Date.now() + 60000)); tries = 0; }
   props.setProperty('pinTries', String(tries));
   return false;
+}
+function pinError_(props) {
+  if (!props.getProperty('adminPassHash')) return 'not-set';
+  return Date.now() < Number(props.getProperty('pinLockedUntil') || 0) ? 'locked' : 'pin';
 }
 function key_(name) { return String(name).replace(/^'/, '').replace(/\s+/g, ' ').trim().toLowerCase(); }
 
@@ -102,25 +115,34 @@ function doGet() {
 // Run this from the editor (select rebuildGuests, press Run) after editing the Sends sheet by hand.
 function rebuildGuests() { rebuildGuests_(); }
 
-// Admin menu: "Invitations > Update guest list" at the top of the Sheet. It asks for the admin PIN
-// (the same PIN as "Clear this record (admin)" on the website), so only the admin can use it.
-// Only a salted SHA-256 hash of the PIN is kept here; it must match ADMIN_PIN_HASH in index.html.
-var ADMIN_PIN_HASH = '025f4b7739b38cfe08da54b7eedc63e4a89a332c19ba7ac1c2590e9c74da2dde';
-var ADMIN_SALT = 'invitation-card-maker-admin:';
-
+// Admin menu: "Invitations (admin)" at the top of the Sheet.
 function onOpen() {
   SpreadsheetApp.getUi().createMenu('Invitations (admin)')
     .addItem('Update guest list', 'adminUpdateGuests')
+    .addItem('Set admin passphrase', 'adminSetPassphrase')
     .addToUi();
 }
 
+// Only people who can edit the Sheet see this menu. The passphrase is stored as a salted hash
+// in Script Properties, which are not part of Code.gs and never reach GitHub or the page.
+function adminSetPassphrase() {
+  var ui = SpreadsheetApp.getUi();
+  var a = ui.prompt('New admin passphrase', 'At least 16 characters, for example four unrelated words.', ui.ButtonSet.OK_CANCEL);
+  if (a.getSelectedButton() !== ui.Button.OK) return;
+  var pass = a.getResponseText().trim();
+  if (pass.length < 16) { ui.alert('Too short. Nothing changed.'); return; }
+  var b = ui.prompt('Type the passphrase again', '', ui.ButtonSet.OK_CANCEL);
+  if (b.getSelectedButton() !== ui.Button.OK || b.getResponseText().trim() !== pass) { ui.alert('They did not match. Nothing changed.'); return; }
+  var salt = Utilities.getUuid();
+  PropertiesService.getScriptProperties().setProperties({
+    adminPassSalt: salt, adminPassHash: sha256_(salt + pass), pinTries: '0', pinLockedUntil: '0'
+  });
+  ui.alert('Admin passphrase saved.');
+}
+
+// Only Sheet editors can open this menu, so it asks for no passphrase.
 function adminUpdateGuests() {
-  var ui = SpreadsheetApp.getUi(), ss = SpreadsheetApp.getActiveSpreadsheet();
-  var props = PropertiesService.getScriptProperties();
-  if (Date.now() < Number(props.getProperty('pinLockedUntil') || 0)) { ui.alert('Too many wrong PINs. Try again in a minute.'); return; }
-  var res = ui.prompt('Admin PIN', 'Enter the admin PIN to update the guest list.', ui.ButtonSet.OK_CANCEL);
-  if (res.getSelectedButton() !== ui.Button.OK) return;
-  if (!pinOk_(props, res.getResponseText())) { ui.alert('Wrong PIN.'); return; }
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
   var lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try { rebuildGuests_(); } finally { lock.releaseLock(); }

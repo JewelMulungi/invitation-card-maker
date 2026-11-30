@@ -1256,39 +1256,9 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
         (bad ? ' ' + bad + (bad === 1 ? ' file is' : ' files are') + ' not a guest record (no "Guest name" column).' : '');
     }).catch(function(){ arcStatus.textContent = 'That file could not be read.'; });
   });
-  // Clearing is for the admin only: the link shows only when the page address ends in #admin, and it asks
-  // for the admin PIN. Only a salted SHA-256 hash of the PIN is in this file. This stops ordinary users;
-  // it is not real security, since anyone can still clear their browser's data.
-  var ADMIN_PIN_HASH = '025f4b7739b38cfe08da54b7eedc63e4a89a332c19ba7ac1c2590e9c74da2dde';
-  var ADMIN_SALT = 'invitation-card-maker-admin:';
-  var arcClear = document.getElementById('arcClear'), pinTries = 0, pinWaitUntil = 0;
-  function sha256(text){
-    var b = new TextEncoder().encode(text), K = [], H = [], i, j;
-    function frac(x){ return (x - Math.floor(x)) * 4294967296 | 0; }
-    for(var n = 2, found = 0; found < 64; n++){
-      for(j = 2; j * j <= n; j++) if(n % j === 0) break;
-      if(j * j > n){ if(found < 8) H[found] = frac(Math.pow(n, 1/2)); K[found++] = frac(Math.pow(n, 1/3)); }
-    }
-    var len = b.length, words = new Array(((len + 9 + 63) >> 6) << 4).fill(0);
-    for(i = 0; i < len; i++) words[i >> 2] |= b[i] << (24 - (i % 4) * 8);
-    words[len >> 2] |= 0x80 << (24 - (len % 4) * 8);
-    words[words.length - 1] = len * 8;
-    function r(x, k){ return (x >>> k) | (x << (32 - k)); }
-    for(i = 0; i < words.length; i += 16){
-      var w = words.slice(i, i + 16), a = H.slice();
-      for(j = 0; j < 64; j++){
-        if(j >= 16){
-          var w15 = w[j-15], w2 = w[j-2];
-          w[j] = (w[j-16] + (r(w15,7) ^ r(w15,18) ^ (w15 >>> 3)) + w[j-7] + (r(w2,17) ^ r(w2,19) ^ (w2 >>> 10))) | 0;
-        }
-        var t1 = (a[7] + (r(a[4],6) ^ r(a[4],11) ^ r(a[4],25)) + ((a[4] & a[5]) ^ (~a[4] & a[6])) + K[j] + w[j]) | 0;
-        var t2 = ((r(a[0],2) ^ r(a[0],13) ^ r(a[0],22)) + ((a[0] & a[1]) ^ (a[0] & a[2]) ^ (a[1] & a[2]))) | 0;
-        a = [(t1 + t2) | 0].concat(a.slice(0, 7)); a[4] = (a[4] + t1) | 0;
-      }
-      for(j = 0; j < 8; j++) H[j] = (H[j] + a[j]) | 0;
-    }
-    return H.map(function(x){ return ('00000000' + (x >>> 0).toString(16)).slice(-8); }).join('');
-  }
+  // Clearing is for the admin only: the link shows only when the page address ends in #admin, and the
+  // Google Sheet checks the admin passphrase. No PIN, passphrase or hash is kept in this file.
+  var arcClear = document.getElementById('arcClear');
   // With #admin, each guest in the list gets a tick-box, and "Delete selected guests" removes them from
   // this browser and (when the shared database is set up) every card for them from the Google Sheet.
   var arcDelete = document.getElementById('arcDelete'), picked = {};
@@ -1300,18 +1270,20 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
     arcDelete.textContent = 'Delete selected guests' + (n ? ' (' + n + ')' : '') + ' (admin)';
   }
   window.addEventListener('hashchange', showAdmin);
-  // Asks for the admin PIN; returns it when right, or null.
+  // The passphrase is never checked here; the Google Sheet checks it.
   function askPin(why){
-    if(Date.now() < pinWaitUntil){ arcStatus.textContent = 'Too many wrong PINs. Try again in a minute.'; return null; }
-    var pin = prompt('Admin PIN, ' + why + ':');
-    if(pin === null) return null;
-    if(sha256(ADMIN_SALT + pin.trim()) !== ADMIN_PIN_HASH){
-      if(++pinTries >= 3){ pinTries = 0; pinWaitUntil = Date.now() + 60000; }
-      arcStatus.textContent = 'Wrong PIN. Only the admin can do this.';
-      return null;
-    }
-    pinTries = 0;
-    return pin.trim();
+    var pin = prompt('Admin passphrase, ' + why + ':');
+    return pin === null || !pin.trim() ? null : pin.trim();
+  }
+  function adminCall(body){
+    return fetch(DB_URL, {method: 'POST', headers: {'Content-Type': 'text/plain;charset=utf-8'}, body: JSON.stringify(body)})
+      .then(function(r){ return r.json(); });
+  }
+  function pinMessage(res){
+    var e = res && res.error;
+    return e === 'locked' ? 'Too many wrong passphrases. Try again later.'
+         : e === 'not-set' ? 'No admin passphrase is set in the Google Sheet yet (Invitations (admin) > Set admin passphrase).'
+         : 'Wrong passphrase. Only the admin can do this.';
   }
   function removeLocal(keys){
     var arc = archive(); keys.forEach(function(k){ delete arc[k]; });
@@ -1329,12 +1301,11 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
     var pin = askPin('to delete ' + (keys.length === 1 ? names[0] : keys.length + ' guests'));
     if(pin === null) return;
     function done(msg){ removeLocal(keys); picked = {}; showArchive(); arcStatus.textContent = msg; track('record: deleted ' + keys.length + ' by admin', 'record'); }
-    if(!DB_URL){ done('Deleted ' + names.join(', ') + ' from this device.'); return; }
+    if(!DB_URL){ arcStatus.textContent = 'Deleting needs the shared Google Sheet.'; return; }
     if(navigator.onLine === false){ arcStatus.textContent = 'No internet connection. Nothing was deleted. Try again when you are online.'; return; }
     arcDelete.disabled = true;
     arcStatus.textContent = 'Deleting…';
-    fetch(DB_URL, {method: 'POST', headers: {'Content-Type': 'text/plain;charset=utf-8'}, body: JSON.stringify({action: 'delete', pin: pin, names: names})})
-      .then(function(r){ return r.json(); })
+    adminCall({action: 'delete', pin: pin, names: names})
       .then(function(res){
         if(res && res.ok && typeof res.deleted === 'number'){
           if(res.totals) dbTotals = res.totals;
@@ -1342,8 +1313,8 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
         } else if(res && res.ok){
           arcStatus.textContent = 'The Google Sheet script is an older version that cannot delete. Nothing was deleted. In Apps Script use Deploy > Manage deployments > Edit > New version > Deploy, then try again.';
         } else {
-          arcStatus.textContent = (res && res.error === 'locked' ? 'Too many wrong PINs on the Google Sheet. Try again in a minute.'
-            : res && res.error === 'pin' ? 'The Google Sheet did not accept the PIN. Its script may have a different PIN.'
+          var e = res && res.error;
+          arcStatus.textContent = (e === 'locked' || e === 'pin' || e === 'not-set' ? pinMessage(res)
             : 'The Google Sheet could not delete them.') + ' Nothing was deleted.';
         }
       })
@@ -1351,11 +1322,18 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
       .then(showPicked);
   });
   arcClear.addEventListener('click', function(){
-    if(askPin('to clear the guest record on this device') === null) return;
-    if(!confirm('Clear the whole guest record on this device? Download it first if you want to keep a copy.')) return;
-    store(ARCHIVE_KEY, '{}'); store(MERGED_KEY, '[]'); showArchive();
-    arcStatus.textContent = 'The record on this device is now empty.';
-    track('record: cleared by admin', 'record');
+    if(!DB_URL){ arcStatus.textContent = 'Clearing needs the shared Google Sheet, which checks the admin passphrase.'; return; }
+    if(navigator.onLine === false){ arcStatus.textContent = 'No internet connection. The passphrase can only be checked online.'; return; }
+    var pin = askPin('to clear the guest record on this device');
+    if(pin === null) return;
+    arcStatus.textContent = 'Checking…';
+    adminCall({action: 'check', pin: pin}).then(function(res){
+      if(!res || !res.ok){ arcStatus.textContent = pinMessage(res); return; }
+      if(!confirm('Clear the whole guest record on this device? Download it first if you want to keep a copy.')) return;
+      store(ARCHIVE_KEY, '{}'); store(MERGED_KEY, '[]'); showArchive();
+      arcStatus.textContent = 'The record on this device is now empty.';
+      track('record: cleared by admin', 'record');
+    }).catch(function(){ arcStatus.textContent = 'Could not reach the Google Sheet. Nothing was cleared.'; });
   });
   showAdmin();
   dbBackfill(); dbSync();
