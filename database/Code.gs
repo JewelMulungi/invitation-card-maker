@@ -15,7 +15,9 @@
  * POST (from the page): {"rows":[{id, at, name, admits, how, by, device, times}]}
  *   Rows whose id is already in Sends are skipped, so a retry never adds a card twice.
  * POST {"action":"delete", "pin":"...", "names":["..."]} (admin, from the page): removes every row in Sends
- *   for those guests and rebuilds Guests. Needs the admin passphrase; three wrong tries lock it for a minute.
+ *   for those guests and rebuilds Guests. Needs the admin passphrase; each wrong one waits 2 seconds (no lockout).
+ * Uploads are checked: links in names are dropped, odd times, admits and How values are corrected, and
+ *   at most 2,000 new rows are taken in 10 minutes ({ok:false, error:'busy'} after that).
  * POST {"action":"check", "pin":"..."} (admin): {ok:true} when the passphrase is right.
  * POST {"action":"list", "pin":"..."} (admin): {ok, sent:[{name, admits}], notSent:[{name, admits}]}.
  *   The passphrase is set in the Sheet with Invitations (admin) > Set admin passphrase.
@@ -27,19 +29,24 @@ var NOT_SENT_HEAD = ['Guest name', 'Admits', 'First loaded', 'Last loaded', 'Loa
 var DELETED = 'Deleted', DELETED_HEAD = ['Guest name', 'Deleted at'];
 var SEND_HEAD = ['ID', 'Time sent', 'Guest name', 'Admits', 'How', 'Sent by', 'Device', 'Times', 'Received'];
 var GUEST_HEAD = ['Guest name', 'Admits', 'First sent', 'Last sent', 'Times sent', 'How (last)', 'Sent by (last)', 'Sent by (all)'];
-var MAX_ROWS = 1000;  // per upload
+var MAX_ROWS = 500;  // was 1000; the page sends at most 500 at a time
+var HOW_OK = ['PDF', 'Picture', 'Shared', 'Guest list, one PDF', 'Guest list, pictures', 'Guest list, PDFs',
+  'Loaded, not sent', 'Earlier record', 'Merged record'];
+var EARLIEST = new Date('2026-01-01').getTime();
 
 function doPost(e) {
   var lock = LockService.getScriptLock();
   try {
     var body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
-    if (body.action === 'delete') { lock.waitLock(30000); return json_(deleteGuests_(body)); }
-    if (body.action === 'check') {
+    // Admin actions: the passphrase is checked before taking the lock, so the 2-second wait after a
+    // wrong one never holds up anyone's card uploads.
+    if (body.action === 'delete' || body.action === 'list' || body.action === 'check') {
+      var props = PropertiesService.getScriptProperties();
+      if (!pinOk_(props, String(body.pin || ''))) return json_({ok: false, error: pinError_(props)});
+      if (body.action === 'check') return json_({ok: true});
       lock.waitLock(30000);
-      var p = PropertiesService.getScriptProperties();
-      return json_(pinOk_(p, String(body.pin || '')) ? {ok: true} : {ok: false, error: pinError_(p)});
+      return json_(body.action === 'delete' ? deleteGuests_(body) : listGuests_(body));
     }
-    if (body.action === 'list') { lock.waitLock(30000); return json_(listGuests_(body)); }
     var rows = Array.isArray(body.rows) ? body.rows.slice(0, MAX_ROWS) : [];
     lock.waitLock(30000);
     var sh = sheet_(SENDS, SEND_HEAD);
@@ -65,10 +72,20 @@ function doPost(e) {
       var made = time_(r.at);
       if (deletedAt[key_(name)] && made && made <= deletedAt[key_(name)]) return;
       seen[id] = true;
-      var at = new Date(r.at);
-      add.push([id, isNaN(at) ? now : at, cell_(name), text_(r.admits, 6).replace(/\D+/g, ''), cell_(text_(r.how, 60)),
-        cell_(text_(r.by, 100)), text_(r.device, 40), Math.max(1, Math.min(9999, parseInt(r.times, 10) || 1)), now]);
+      if (/https?:\/\/|www\./i.test(name)) return;                 // links are never guest names
+      var at = time_(r.at);
+      if (!at || at < EARLIEST || at > now.getTime() + 86400000) at = now.getTime();
+      var admits = text_(r.admits, 6).replace(/\D+/g, '');
+      if (admits && (+admits < 1 || +admits > 99)) admits = '';
+      var how = text_(r.how, 60);
+      if (HOW_OK.indexOf(how) < 0) how = 'Other';
+      add.push([id, new Date(at), cell_(name), admits, how, cell_(text_(r.by, 100)), text_(r.device, 40),
+        Math.max(1, Math.min(99, parseInt(r.times, 10) || 1)), now]);
     });
+    // At most 2,000 new rows in 10 minutes. Over that, the page keeps the cards in its queue and tries later.
+    var cache = CacheService.getScriptCache(), used = Number(cache.get('rows10m') || 0);
+    if (add.length && used + add.length > 2000) return json_({ok: false, error: 'busy'});
+    if (add.length) cache.put('rows10m', String(used + add.length), 600);
     if (add.length) {
       sh.getRange(sh.getLastRow() + 1, 1, add.length, SEND_HEAD.length).setValues(add);
       rebuildGuests_();
@@ -81,11 +98,8 @@ function doPost(e) {
   }
 }
 
+// Admin only; doPost has already checked the passphrase.
 function deleteGuests_(body) {
-  var props = PropertiesService.getScriptProperties();
-  if (!pinOk_(props, String(body.pin || ''))) {
-    return {ok: false, error: pinError_(props)};
-  }
   var keys = {};
   (Array.isArray(body.names) ? body.names : []).forEach(function (n) { var k = key_(text_(n, 200)); if (k) keys[k] = true; });
   var sh = sheet_(SENDS, SEND_HEAD), n = sh.getLastRow() - 1, deleted = 0;
@@ -109,8 +123,6 @@ function deleteGuests_(body) {
 
 // Admin only: every guest name in Guests and Not sent yet, so the page can offer them for deletion.
 function listGuests_(body) {
-  var props = PropertiesService.getScriptProperties();
-  if (!pinOk_(props, String(body.pin || ''))) return {ok: false, error: pinError_(props)};
   function read(name, head) {
     var sh = sheet_(name, head), n = sh.getLastRow() - 1;
     if (n < 1) return [];
@@ -125,17 +137,11 @@ function listGuests_(body) {
 function pinOk_(props, pin) {
   var hash = props.getProperty('adminPassHash'), salt = props.getProperty('adminPassSalt');
   if (!hash || !salt) return false;
-  if (Date.now() < Number(props.getProperty('pinLockedUntil') || 0)) return false;
-  if (sha256_(salt + String(pin).trim()) === hash) { props.setProperty('pinTries', '0'); return true; }
-  var tries = Number(props.getProperty('pinTries') || 0) + 1;
-  if (tries >= 3) { props.setProperty('pinLockedUntil', String(Date.now() + 60000)); tries = 0; }
-  props.setProperty('pinTries', String(tries));
+  if (sha256_(salt + String(pin).trim()) === hash) return true;
+  Utilities.sleep(2000);  // slows guessing; there is no lockout, so nobody can lock the admin out
   return false;
 }
-function pinError_(props) {
-  if (!props.getProperty('adminPassHash')) return 'not-set';
-  return Date.now() < Number(props.getProperty('pinLockedUntil') || 0) ? 'locked' : 'pin';
-}
+function pinError_(props) { return props.getProperty('adminPassHash') ? 'pin' : 'not-set'; }
 function key_(name) { return String(name).replace(/^'/, '').replace(/\s+/g, ' ').trim().toLowerCase(); }
 
 function doGet() {
@@ -166,7 +172,7 @@ function adminSetPassphrase() {
   if (b.getSelectedButton() !== ui.Button.OK || b.getResponseText().trim() !== pass) { ui.alert('They did not match. Nothing changed.'); return; }
   var salt = Utilities.getUuid();
   PropertiesService.getScriptProperties().setProperties({
-    adminPassSalt: salt, adminPassHash: sha256_(salt + pass), pinTries: '0', pinLockedUntil: '0'
+    adminPassSalt: salt, adminPassHash: sha256_(salt + pass)
   });
   ui.alert('Admin passphrase saved.');
 }
