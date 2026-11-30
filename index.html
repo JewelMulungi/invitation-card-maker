@@ -495,7 +495,7 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
       <h1>Wedding invitation cards</h1>
       <p>Type a guest's name and how many people the card admits, then save or send the card.</p>
       <button class="counter" id="counter" type="button" aria-live="polite" title="See the invited guests record">
-        <span class="counter-label">Invited so far</span>
+        <span class="counter-label" id="counterLabel">Invited so far</span>
         <span><b id="countGuests">0</b> <span id="countGuestsWord">guests</span></span>
         <span aria-hidden="true">&middot;</span>
         <span><b id="countPeople">0</b> <span id="countPeopleWord">people</span></span>
@@ -554,8 +554,9 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
       <button class="btn ghost" id="arcMergePick" type="button">Add a record from another device</button>
       <input id="arcMergeFile" type="file" accept=".csv,text/csv" multiple hidden>
       <div class="status" id="arcStatus" role="status"></div>
+      <p class="hint" id="dbStatus" hidden></p>
       <button class="btn ghost" id="arcClose" type="button">Close</button>
-      <p class="hint">Every card saved or sent from this browser is added here, one line per guest. The record stays on this device, so download it now and then to keep a copy. Each person making cards can send you their CSV file, and "Add a record from another device" combines them into one complete list.</p>
+      <p class="hint">Every card saved or sent from this browser is added here, one line per guest. This list stays on this device (cards are also stored in the shared guest database when it is set up), so download it now and then to keep a copy. Each person making cards can send you their CSV file, and "Add a record from another device" combines them into one complete list.</p>
       <button class="link-btn" id="arcClear" type="button" hidden>Clear this record (admin)</button>
     </section>
 
@@ -646,8 +647,85 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
     var arc = archive(), by = senderIn.value.trim(), at = new Date().toISOString();
     list.forEach(function(g){ if(g.name) addEntry(arc, {name: g.name, admits: g.admits, first: at, last: at, how: how, by: by}); });
     if(!store(ARCHIVE_KEY, JSON.stringify(arc))) status.textContent += ' (This browser could not keep the guest record.)';
+    dbQueue(list.filter(function(g){ return g.name; }).map(function(g){
+      return {id: deviceId() + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
+        at: at, name: g.name, admits: g.admits || '', how: how, by: by, device: deviceId(), times: 1};
+    }));
     showArchive();
   }
+
+  // ---------- shared database (Google Sheet) ----------
+  // Every card saved or sent is also uploaded to a Google Sheet, so cards made on every phone and computer
+  // end up in one place. Set DB_URL to the Apps Script web app URL (see database/Code.gs and README.md);
+  // leave it empty to keep the record on this device only. Cards made offline wait in a queue in this
+  // browser and are uploaded when the connection is back. Each card has an id, so a retry never adds it twice.
+  var DB_URL = 'https://script.google.com/macros/s/AKfycbw5RlmQ2NBAV_blzeT8KgKq43dYk6mLiNIw5pFi3z51FdykMrylObII8ED_YpK200GD/exec';
+  var DEVICE_KEY = 'invited-device', QUEUE_KEY = 'invited-db-queue', BACKFILL_KEY = 'invited-db-backfilled';
+  var dbTotals = null, dbBusy = false, dbError = '';
+  function deviceId(){
+    var id = store(DEVICE_KEY);
+    if(!id){ id = 'd' + Math.random().toString(36).slice(2, 10); store(DEVICE_KEY, id); }
+    return id;
+  }
+  function dbQueue(rows){
+    if(!DB_URL || !rows.length) return;
+    var q = loadJson(QUEUE_KEY, []).concat(rows);
+    store(QUEUE_KEY, JSON.stringify(q));
+    dbSync();
+  }
+  // The first time this browser connects to the database, its earlier record is uploaded too (one row per guest).
+  // The id is built from the guest and the first time sent, so the same guest merged onto several devices is stored once.
+  function dbBackfill(){
+    if(!DB_URL || store(BACKFILL_KEY) === DB_URL) return;
+    var arc = archive();
+    dbQueue(Object.keys(arc).map(function(k){
+      var r = arc[k];
+      return {id: 'earlier-' + k + '-' + (r.first || ''), at: r.last || r.first, name: r.name, admits: r.admits || '',
+        how: r.how || 'Earlier record', by: r.by || '', device: deviceId(), times: r.times || 1};
+    }));
+    store(BACKFILL_KEY, DB_URL);
+  }
+  function dbSync(){
+    if(!DB_URL || dbBusy) return;
+    var q = loadJson(QUEUE_KEY, []);
+    if(!q.length){ dbRefresh(); return; }
+    if(navigator.onLine === false){ dbError = 'offline'; showDb(); return; }
+    dbBusy = true;
+    var batch = q.slice(0, 500);
+    fetch(DB_URL, {method: 'POST', headers: {'Content-Type': 'text/plain;charset=utf-8'}, body: JSON.stringify({rows: batch})})
+      .then(function(r){ return r.json(); })
+      .then(function(res){
+        if(!res || !res.ok) throw new Error(res && res.error || 'no answer');
+        var done = {}; (res.stored || []).forEach(function(id){ done[id] = true; });
+        store(QUEUE_KEY, JSON.stringify(loadJson(QUEUE_KEY, []).filter(function(r){ return !done[r.id]; })));
+        if(res.totals) dbTotals = res.totals;
+        dbError = '';
+        dbBusy = false;
+        if(batch.length === 500) dbSync(); else showArchive();
+      })
+      .catch(function(){ dbBusy = false; dbError = 'failed'; showDb(); });
+  }
+  function dbRefresh(){
+    if(!DB_URL || navigator.onLine === false) return;
+    fetch(DB_URL).then(function(r){ return r.json(); }).then(function(res){
+      if(res && res.ok){ dbTotals = {guests: res.guests || 0, people: res.people || 0}; dbError = ''; showArchive(); }
+    }).catch(function(){});
+  }
+  function showDb(){
+    var el = document.getElementById('dbStatus');
+    if(!el) return;
+    el.hidden = !DB_URL;
+    if(!DB_URL) return;
+    var n = loadJson(QUEUE_KEY, []).length;
+    el.textContent = n
+      ? n + (n === 1 ? ' card is' : ' cards are') + ' waiting to be uploaded to the shared guest database' +
+        (dbError === 'offline' ? ' (no internet connection now). ' : dbError ? ' (the last try did not work). ' : '. ') + 'They are kept here and sent automatically.'
+      : 'Every card from this device is saved in the shared guest database.' +
+        (dbTotals ? ' From all devices: ' + dbTotals.guests + (dbTotals.guests === 1 ? ' guest' : ' guests') + ', ' + dbTotals.people + (dbTotals.people === 1 ? ' person' : ' people') + '.' : '');
+  }
+  window.addEventListener('online', dbSync);
+  document.addEventListener('visibilitychange', function(){ if(!document.hidden) dbSync(); });
+  setInterval(function(){ if(loadJson(QUEUE_KEY, []).length) dbSync(); }, 60000);
   function recordCard(how){ recordGuests([{name: nameIn.value.trim(), admits: admitIn.value.trim()}], how); }
   senderIn.value = store(SENDER_KEY) || '';
   senderIn.addEventListener('input', function(){ store(SENDER_KEY, senderIn.value.trim()); });
@@ -1053,10 +1131,12 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
     var rows = rowsByLast();
     arcOpen.textContent = 'Invited guests record' + (rows.length ? ' (' + rows.length + ')' : '');
     var people = rows.reduce(function(s, r){ return s + (parseInt(r.admits, 10) || 0); }, 0);
-    showCounter(rows.length, people);
+    if(dbTotals) showCounter(dbTotals.guests, dbTotals.people); else showCounter(rows.length, people);
+    document.getElementById('counterLabel').textContent = dbTotals ? 'Invited so far · all devices' : 'Invited so far';
+    showDb();
     if(arcPanel.hidden) return;
     arcSummary.textContent = rows.length
-      ? rows.length + (rows.length === 1 ? ' guest' : ' guests') + ' invited, admitting ' + people + (people === 1 ? ' person' : ' people') + ' in total. Newest first.'
+      ? rows.length + (rows.length === 1 ? ' guest' : ' guests') + ' invited from this browser, admitting ' + people + (people === 1 ? ' person' : ' people') + ' in total. Newest first.'
       : 'No cards have been saved or sent from this browser yet.';
     arcList.innerHTML = '';
     arcList.hidden = !rows.length;
@@ -1198,6 +1278,7 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
     track('record: cleared by admin', 'record');
   });
   showArchive();
+  dbBackfill(); dbSync();
 
   // ---------- own design ----------
   // The user picks a picture of a finished card and drags two boxes onto its blanks. Box positions are

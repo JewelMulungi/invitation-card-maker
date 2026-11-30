@@ -15,3 +15,26 @@ Every card saved or sent (one at a time or from a guest list) is added to a reco
 The record stays on the device that made the cards, so download it now and then; clearing the browser's data erases it. When several people make cards, each sends their CSV file to one person, who uses "Add a record from another device" to combine them: guests in more than one file become one line, and a file that was already added is skipped.
 
 Anyone can download the record, but only the admin can clear it: open the page with `#admin` at the end of its address (for example `index.html#admin`), open the record, choose "Clear this record (admin)" and enter the admin PIN. Three wrong PINs lock it for a minute. The page holds only a salted SHA-256 hash of the PIN (`ADMIN_PIN_HASH`); to change the PIN, put the SHA-256 of `invitation-card-maker-admin:` followed by the new PIN there. This keeps ordinary users from clearing the record by accident or on purpose, but it is not real security: anyone can still clear their own browser's data, and a short PIN's hash can be guessed by someone technical.
+
+## Shared database (Google Sheet)
+
+Every card saved, sent or shared can also be stored in one Google Sheet, so the cards made on every phone and computer are in a single place. The Sheet has two tabs:
+
+- **Sends**: one row for every card, from every device: ID, time sent, guest name, admits, how it was sent, who sent it, device, times, and when the database received it.
+- **Guests**: one row per guest, rebuilt after every upload: first and last sent, times sent, how it was sent last, and who sent it. It has the same columns as the CSV record.
+
+Set it up once:
+
+1. Make a new Google Sheet (for example "Wedding invitations database").
+2. In the Sheet choose **Extensions > Apps Script**, delete what is there, paste in all of `database/Code.gs`, and save.
+3. Choose **Deploy > New deployment**, pick **Web app** as the type, set **Execute as: Me** and **Who has access: Anyone**, then **Deploy**. Allow the permissions Google asks for.
+4. Copy the **Web app URL** (it ends in `/exec`) into `var DB_URL = '';` in `index.html`, then commit and push so the GitHub Pages site gets it.
+
+How it works:
+
+- After each card is saved or sent, the page uploads it. Cards made offline wait in that browser's queue and are uploaded when it is back online. Each card has its own ID, so a retry never adds it twice.
+- The first time a browser connects, the guests already in its local record are uploaded too.
+- The "Invited so far · all devices" counter then shows totals from the database. The "Invited guests record" panel says whether this device's cards have all been uploaded.
+- The page can only add rows and read the two totals. Guest names are never sent back to the page. Clearing a device's record (admin) does not touch the database. To fix a mistake, edit or delete rows in **Sends** yourself, then in Apps Script run `rebuildGuests`.
+- If you change `Code.gs` later, use **Deploy > Manage deployments > Edit > New version** so the URL stays the same.
+- Anyone who finds the web app URL in the page source could add junk rows. Check the Sends tab if anything looks wrong.
