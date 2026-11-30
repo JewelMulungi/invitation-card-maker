@@ -562,6 +562,7 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
       <button class="btn ghost" id="arcClose" type="button">Close</button>
       <p class="hint">Every card saved or sent from this browser is added here, one line per guest. This list stays on this device (cards are also stored in the shared guest database when it is set up), so download it now and then to keep a copy. Each person making cards can send you their CSV file, and "Add a record from another device" combines them into one complete list.</p>
       <button class="btn" id="arcDelete" type="button" hidden disabled>Delete selected guests (admin)</button>
+      <button class="btn ghost" id="arcLoadAll" type="button" hidden>Show every guest in the Google Sheet (admin)</button>
       <button class="link-btn" id="arcClear" type="button" hidden>Clear this record (admin)</button>
     </section>
 
@@ -1157,9 +1158,11 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
       ? rows.length + (rows.length === 1 ? ' guest' : ' guests') + ' invited from this browser, admitting ' + people + (people === 1 ? ' person' : ' people') + ' in total. Newest first.'
       : 'No cards have been saved or sent from this browser yet.';
     arcList.innerHTML = '';
-    arcList.hidden = !rows.length;
     var admin = isAdmin();
-    rows.forEach(function(r){
+    var list = admin && sheetGuests ? sheetGuests : rows;
+    if(list === sheetGuests) arcSummary.textContent = 'All devices, from the Google Sheet. Tick guests to delete them.';
+    arcList.hidden = !list.length;
+    list.forEach(function(r){
       var li = document.createElement('li'), div = document.createElement(admin ? 'label' : 'div');
       div.className = 'row';
       if(admin){
@@ -1171,10 +1174,12 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
       }
       var a = document.createElement('span'); a.textContent = r.name;
       var b = document.createElement('small');
-      b.textContent = (r.admits ? 'admits ' + r.admits : 'no admits') + ' · ' + localTime(r.last).slice(0, 10) + (r.times > 1 ? ' · ' + r.times + '×' : '');
+      b.textContent = (r.admits ? 'admits ' + r.admits : 'no admits') +
+        (r.notSent ? ' · not sent yet' : r.last ? ' · ' + localTime(r.last).slice(0, 10) : '') +
+        (r.times > 1 ? ' · ' + r.times + '×' : '');
       div.appendChild(a); div.appendChild(b); li.appendChild(div); arcList.appendChild(li);
     });
-    var shown = {}; rows.forEach(function(r){ shown[guestKey(r.name)] = true; });
+    var shown = {}; list.forEach(function(r){ shown[guestKey(r.name)] = true; });
     Object.keys(picked).forEach(function(k){ if(!shown[k]) delete picked[k]; });
     showPicked();
   }
@@ -1261,8 +1266,17 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
   // With #admin, each guest in the list gets a tick-box, and "Delete selected guests" removes them from
   // this browser and (when the shared database is set up) every card for them from the Google Sheet.
   var arcDelete = document.getElementById('arcDelete'), picked = {};
+  var arcLoadAll = document.getElementById('arcLoadAll');
+  var sheetGuests = null;   // the Sheet's guests while the admin is viewing them
+  var adminPin = null;      // kept in memory only, so the admin is not asked twice; gone on reload
   function isAdmin(){ return location.hash === '#admin'; }
-  function showAdmin(){ arcClear.hidden = arcDelete.hidden = !isAdmin(); if(!isAdmin()) picked = {}; showArchive(); }
+  function showAdmin(){
+    var on = isAdmin();
+    arcClear.hidden = arcDelete.hidden = !on;
+    arcLoadAll.hidden = !on || !DB_URL;
+    if(!on){ picked = {}; sheetGuests = null; adminPin = null; }
+    showArchive();
+  }
   function showPicked(){
     var n = Object.keys(picked).length;
     arcDelete.disabled = !n;
@@ -1297,9 +1311,13 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
     if(!confirm('Delete ' + (keys.length === 1 ? 'this guest' : 'these ' + keys.length + ' guests') + '?\n\n' + list + '\n\n' +
       (DB_URL ? 'They will be removed from this device AND every card sent to them will be removed from the shared Google Sheet (from all devices). This cannot be undone.'
               : 'They will be removed from the record on this device. This cannot be undone.'))) return;
-    var pin = askPin('to delete ' + (keys.length === 1 ? names[0] : keys.length + ' guests'));
+    var pin = adminPin || askPin('to delete ' + (keys.length === 1 ? names[0] : keys.length + ' guests'));
     if(pin === null) return;
-    function done(msg){ removeLocal(keys); picked = {}; showArchive(); arcStatus.textContent = msg; track('record: deleted ' + keys.length + ' by admin', 'record'); }
+    function done(msg){
+      removeLocal(keys); picked = {};
+      if(sheetGuests) sheetGuests = sheetGuests.filter(function(g){ return keys.indexOf(guestKey(g.name)) < 0; });
+      showArchive(); arcStatus.textContent = msg; track('record: deleted ' + keys.length + ' by admin', 'record');
+    }
     if(!DB_URL){ arcStatus.textContent = 'Deleting needs the shared Google Sheet.'; return; }
     if(navigator.onLine === false){ arcStatus.textContent = 'No internet connection. Nothing was deleted. Try again when you are online.'; return; }
     arcDelete.disabled = true;
@@ -1313,12 +1331,27 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
           arcStatus.textContent = 'The Google Sheet script is an older version that cannot delete. Nothing was deleted. In Apps Script use Deploy > Manage deployments > Edit > New version > Deploy, then try again.';
         } else {
           var e = res && res.error;
+          if(e === 'locked' || e === 'pin' || e === 'not-set') adminPin = null;
           arcStatus.textContent = (e === 'locked' || e === 'pin' || e === 'not-set' ? pinMessage(res)
             : 'The Google Sheet could not delete them.') + ' Nothing was deleted.';
         }
       })
       .catch(function(){ arcStatus.textContent = 'Could not reach the Google Sheet. Nothing was deleted. Try again in a moment.'; })
       .then(showPicked);
+  });
+  arcLoadAll.addEventListener('click', function(){
+    if(navigator.onLine === false){ arcStatus.textContent = 'No internet connection.'; return; }
+    var pin = adminPin || askPin('to show every guest in the Google Sheet');
+    if(pin === null) return;
+    arcStatus.textContent = 'Loading guests from the Google Sheet…';
+    adminCall({action: 'list', pin: pin}).then(function(res){
+      if(!res || !res.ok){ adminPin = null; arcStatus.textContent = pinMessage(res); return; }
+      adminPin = pin;
+      sheetGuests = (res.sent || []).map(function(g){ return {name: g.name, admits: g.admits, notSent: false}; })
+        .concat((res.notSent || []).map(function(g){ return {name: g.name, admits: g.admits, notSent: true}; }));
+      picked = {}; showArchive();
+      arcStatus.textContent = 'Showing all devices: ' + (res.sent || []).length + ' invited, ' + (res.notSent || []).length + ' not sent yet.';
+    }).catch(function(){ arcStatus.textContent = 'Could not reach the Google Sheet.'; });
   });
   arcClear.addEventListener('click', function(){
     if(!DB_URL){ arcStatus.textContent = 'Clearing needs the shared Google Sheet, which checks the admin passphrase.'; return; }

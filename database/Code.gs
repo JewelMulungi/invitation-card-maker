@@ -10,18 +10,21 @@
  *            in a guest list when the list is opened (How = "Loaded, not sent"). Never edited by the script.
  *   Guests - one row per guest whose card was sent, rebuilt from Sends after every upload.
  *   Not sent yet - names from opened guest lists that have no card sent yet, rebuilt the same way.
+ *   Deleted - guests the admin deleted, and when. An uploaded card made before that time is not added back.
  *
  * POST (from the page): {"rows":[{id, at, name, admits, how, by, device, times}]}
  *   Rows whose id is already in Sends are skipped, so a retry never adds a card twice.
  * POST {"action":"delete", "pin":"...", "names":["..."]} (admin, from the page): removes every row in Sends
  *   for those guests and rebuilds Guests. Needs the admin passphrase; three wrong tries lock it for a minute.
  * POST {"action":"check", "pin":"..."} (admin): {ok:true} when the passphrase is right.
+ * POST {"action":"list", "pin":"..."} (admin): {ok, sent:[{name, admits}], notSent:[{name, admits}]}.
  *   The passphrase is set in the Sheet with Invitations (admin) > Set admin passphrase.
  * GET: {"ok":true, "guests":N, "people":N} - totals only; guest names are never sent out.
  */
 
 var SENDS = 'Sends', GUESTS = 'Guests', NOT_SENT = 'Not sent yet', LOADED = 'Loaded, not sent';
 var NOT_SENT_HEAD = ['Guest name', 'Admits', 'First loaded', 'Last loaded', 'Loaded by'];
+var DELETED = 'Deleted', DELETED_HEAD = ['Guest name', 'Deleted at'];
 var SEND_HEAD = ['ID', 'Time sent', 'Guest name', 'Admits', 'How', 'Sent by', 'Device', 'Times', 'Received'];
 var GUEST_HEAD = ['Guest name', 'Admits', 'First sent', 'Last sent', 'Times sent', 'How (last)', 'Sent by (last)', 'Sent by (all)'];
 var MAX_ROWS = 1000;  // per upload
@@ -36,12 +39,20 @@ function doPost(e) {
       var p = PropertiesService.getScriptProperties();
       return json_(pinOk_(p, String(body.pin || '')) ? {ok: true} : {ok: false, error: pinError_(p)});
     }
+    if (body.action === 'list') { lock.waitLock(30000); return json_(listGuests_(body)); }
     var rows = Array.isArray(body.rows) ? body.rows.slice(0, MAX_ROWS) : [];
     lock.waitLock(30000);
     var sh = sheet_(SENDS, SEND_HEAD);
     var seen = {};
     if (sh.getLastRow() > 1) {
       sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues().forEach(function (r) { seen[r[0]] = true; });
+    }
+    var deletedAt = {}, dsh = sheet_(DELETED, DELETED_HEAD);
+    if (dsh.getLastRow() > 1) {
+      dsh.getRange(2, 1, dsh.getLastRow() - 1, 2).getValues().forEach(function (r) {
+        var k = key_(r[0]), t = time_(r[1]);
+        if (k && t > (deletedAt[k] || 0)) deletedAt[k] = t;
+      });
     }
     var now = new Date(), add = [], ids = [];
     rows.forEach(function (r) {
@@ -50,6 +61,9 @@ function doPost(e) {
       ids.push(id);  // known ids are reported back as stored, so the page can drop them from its queue
       var name = text_(r.name, 200);
       if (seen[id] || !name) return;
+      // A card made before its guest was deleted is not added back. A new card sent later is.
+      var made = time_(r.at);
+      if (deletedAt[key_(name)] && made && made <= deletedAt[key_(name)]) return;
       seen[id] = true;
       var at = new Date(r.at);
       add.push([id, isNaN(at) ? now : at, cell_(name), text_(r.admits, 6).replace(/\D+/g, ''), cell_(text_(r.how, 60)),
@@ -87,7 +101,24 @@ function deleteGuests_(body) {
       rebuildGuests_();
     }
   }
+  var del = sheet_(DELETED, DELETED_HEAD), when = new Date();
+  var gone = Object.keys(keys).map(function (k) { return [cell_(k), when]; });
+  if (gone.length) del.getRange(del.getLastRow() + 1, 1, gone.length, 2).setValues(gone);
   return {ok: true, deleted: deleted, totals: totals_()};
+}
+
+// Admin only: every guest name in Guests and Not sent yet, so the page can offer them for deletion.
+function listGuests_(body) {
+  var props = PropertiesService.getScriptProperties();
+  if (!pinOk_(props, String(body.pin || ''))) return {ok: false, error: pinError_(props)};
+  function read(name, head) {
+    var sh = sheet_(name, head), n = sh.getLastRow() - 1;
+    if (n < 1) return [];
+    return sh.getRange(2, 1, n, 2).getValues().map(function (r) {
+      return {name: String(r[0]).replace(/^'/, ''), admits: String(r[1])};
+    });
+  }
+  return {ok: true, sent: read(GUESTS, GUEST_HEAD), notSent: read(NOT_SENT, NOT_SENT_HEAD)};
 }
 
 // Checks the admin passphrase against Script Properties. No passphrase set = admin actions are off.
