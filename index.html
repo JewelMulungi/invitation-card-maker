@@ -759,6 +759,18 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
   var NAME = {x0:290, x1:1310, base:330, max:72};   // between "...WITH GREAT PLEASURE INVITE" and the divider line
   var ADMIT = {x0:827, x1:910, base:1249, max:44};  // on the "______ person(s)" blank
   var PDF_LONG = 419.25;                            // PDF long side in points
+  var PDF_PX = 1240, PDF_Q = 0.82;                  // PDF image: ~213 dpi on the 5.8-inch page
+  var pdfCanvas = document.createElement('canvas');
+  // PDF pages use a smaller copy of the card; saved and shared pictures keep the full size.
+  function pdfJpeg(){
+    var k = Math.min(1, PDF_PX / Math.max(canvas.width, canvas.height));
+    if(k === 1) return canvas.toDataURL('image/jpeg', PDF_Q);
+    pdfCanvas.width = Math.round(canvas.width * k); pdfCanvas.height = Math.round(canvas.height * k);
+    var x = pdfCanvas.getContext('2d');
+    x.imageSmoothingQuality = 'high';
+    x.drawImage(canvas, 0, 0, pdfCanvas.width, pdfCanvas.height);
+    return pdfCanvas.toDataURL('image/jpeg', PDF_Q);
+  }
   var INK = '#4a2a48';                              // the plum of the couple's names
   var cardImg = new Image();
   var cardLoaded = new Promise(function(res){ cardImg.onload = cardImg.onerror = function(){ res(); }; });
@@ -830,7 +842,7 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
   // Puts the canvas onto the current page of doc.
   function addCanvas(doc){
     var s = pdfSize();
-    doc.addImage(canvas.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, s[0], s[1]);
+    doc.addImage(pdfJpeg(), 'JPEG', 0, 0, s[0], s[1]);
   }
   function makePdf(type, name){
     var doc = newPdf();
@@ -1104,6 +1116,8 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
     if(busy || !todo.length) return;
     var ext = kind === 'one' ? 'pdf' : listKind();
     if(ext === 'pdf' && !(window.jspdf && window.jspdf.jsPDF)){ listStatus.textContent = 'Could not create the file. Refresh the page and try again.'; return; }
+    if(kind === 'one' && todo.length > 100 &&
+       !confirm('One PDF with ' + todo.length + ' cards will be about ' + Math.round(todo.length * 0.2) + ' MB, which is too big for WhatsApp and slow on phones. Continue? ("Save a PDF for each guest" makes small separate files.)')) return;
     busy = true;
     var doc = null, entries = [], used = {}, i = 0;
     function step(){
