@@ -468,6 +468,10 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px soli
 .guests button:hover,.guests button[aria-current]{background:rgba(63,94,28,.08)}
 .guests button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .guests small{color:var(--ink-soft);white-space:nowrap}
+.guests label.row{cursor:pointer;justify-content:flex-start;align-items:center}
+.guests label.row span{flex:1}
+.guests label.row input{width:20px;height:20px;margin:0;flex:none;accent-color:var(--accent-deep)}
+.guests label.row:has(input:checked){background:rgba(160,40,40,.08)}
 .choice{border:0;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:8px 22px}
 .choice legend{padding:0;margin-bottom:8px;font-size:.75rem;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-soft)}
 input[type=color]{height:48px;padding:4px;cursor:pointer}
@@ -557,6 +561,7 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
       <p class="hint" id="dbStatus" hidden></p>
       <button class="btn ghost" id="arcClose" type="button">Close</button>
       <p class="hint">Every card saved or sent from this browser is added here, one line per guest. This list stays on this device (cards are also stored in the shared guest database when it is set up), so download it now and then to keep a copy. Each person making cards can send you their CSV file, and "Add a record from another device" combines them into one complete list.</p>
+      <button class="btn" id="arcDelete" type="button" hidden disabled>Delete selected guests (admin)</button>
       <button class="link-btn" id="arcClear" type="button" hidden>Clear this record (admin)</button>
     </section>
 
@@ -1140,14 +1145,25 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
       : 'No cards have been saved or sent from this browser yet.';
     arcList.innerHTML = '';
     arcList.hidden = !rows.length;
+    var admin = isAdmin();
     rows.forEach(function(r){
-      var li = document.createElement('li'), div = document.createElement('div');
+      var li = document.createElement('li'), div = document.createElement(admin ? 'label' : 'div');
       div.className = 'row';
+      if(admin){
+        var cb = document.createElement('input'); cb.type = 'checkbox'; cb.value = guestKey(r.name);
+        cb.checked = !!picked[cb.value];
+        cb.setAttribute('aria-label', 'Select ' + r.name);
+        cb.addEventListener('change', function(){ if(cb.checked) picked[cb.value] = r.name; else delete picked[cb.value]; showPicked(); });
+        div.appendChild(cb);
+      }
       var a = document.createElement('span'); a.textContent = r.name;
       var b = document.createElement('small');
       b.textContent = (r.admits ? 'admits ' + r.admits : 'no admits') + ' · ' + localTime(r.last).slice(0, 10) + (r.times > 1 ? ' · ' + r.times + '×' : '');
       div.appendChild(a); div.appendChild(b); li.appendChild(div); arcList.appendChild(li);
     });
+    var shown = {}; rows.forEach(function(r){ shown[guestKey(r.name)] = true; });
+    Object.keys(picked).forEach(function(k){ if(!shown[k]) delete picked[k]; });
+    showPicked();
   }
   function csvCell(v){
     v = String(v == null ? '' : v);
@@ -1229,7 +1245,7 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
   // Clearing is for the admin only: the link shows only when the page address ends in #admin, and it asks
   // for the admin PIN. Only a salted SHA-256 hash of the PIN is in this file. This stops ordinary users;
   // it is not real security, since anyone can still clear their browser's data.
-  var ADMIN_PIN_HASH = '14f9b17a8d60b2e2f8efd0fd1796e24be8029cc81889f9abdacc6f291f4cda4c';
+  var ADMIN_PIN_HASH = '025f4b7739b38cfe08da54b7eedc63e4a89a332c19ba7ac1c2590e9c74da2dde';
   var ADMIN_SALT = 'invitation-card-maker-admin:';
   var arcClear = document.getElementById('arcClear'), pinTries = 0, pinWaitUntil = 0;
   function sha256(text){
@@ -1259,25 +1275,75 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
     }
     return H.map(function(x){ return ('00000000' + (x >>> 0).toString(16)).slice(-8); }).join('');
   }
-  function showAdmin(){ arcClear.hidden = location.hash !== '#admin'; }
+  // With #admin, each guest in the list gets a tick-box, and "Delete selected guests" removes them from
+  // this browser and (when the shared database is set up) every card for them from the Google Sheet.
+  var arcDelete = document.getElementById('arcDelete'), picked = {};
+  function isAdmin(){ return location.hash === '#admin'; }
+  function showAdmin(){ arcClear.hidden = arcDelete.hidden = !isAdmin(); if(!isAdmin()) picked = {}; showArchive(); }
+  function showPicked(){
+    var n = Object.keys(picked).length;
+    arcDelete.disabled = !n;
+    arcDelete.textContent = 'Delete selected guests' + (n ? ' (' + n + ')' : '') + ' (admin)';
+  }
   window.addEventListener('hashchange', showAdmin);
-  showAdmin();
-  arcClear.addEventListener('click', function(){
-    if(Date.now() < pinWaitUntil){ arcStatus.textContent = 'Too many wrong PINs. Try again in a minute.'; return; }
-    var pin = prompt('Admin PIN, to clear the guest record on this device:');
-    if(pin === null) return;
+  // Asks for the admin PIN; returns it when right, or null.
+  function askPin(why){
+    if(Date.now() < pinWaitUntil){ arcStatus.textContent = 'Too many wrong PINs. Try again in a minute.'; return null; }
+    var pin = prompt('Admin PIN, ' + why + ':');
+    if(pin === null) return null;
     if(sha256(ADMIN_SALT + pin.trim()) !== ADMIN_PIN_HASH){
       if(++pinTries >= 3){ pinTries = 0; pinWaitUntil = Date.now() + 60000; }
-      arcStatus.textContent = 'Wrong PIN. Only the admin can clear the record.';
-      return;
+      arcStatus.textContent = 'Wrong PIN. Only the admin can do this.';
+      return null;
     }
     pinTries = 0;
+    return pin.trim();
+  }
+  function removeLocal(keys){
+    var arc = archive(); keys.forEach(function(k){ delete arc[k]; });
+    store(ARCHIVE_KEY, JSON.stringify(arc));
+    // Cards for these guests still waiting to upload are dropped too, so they don't come back.
+    store(QUEUE_KEY, JSON.stringify(loadJson(QUEUE_KEY, []).filter(function(r){ return keys.indexOf(guestKey(r.name)) < 0; })));
+  }
+  arcDelete.addEventListener('click', function(){
+    var keys = Object.keys(picked), names = keys.map(function(k){ return picked[k]; });
+    if(!keys.length) return;
+    var list = names.map(function(n){ return '  • ' + n; }).join('\n');
+    if(!confirm('Delete ' + (keys.length === 1 ? 'this guest' : 'these ' + keys.length + ' guests') + '?\n\n' + list + '\n\n' +
+      (DB_URL ? 'They will be removed from this device AND every card sent to them will be removed from the shared Google Sheet (from all devices). This cannot be undone.'
+              : 'They will be removed from the record on this device. This cannot be undone.'))) return;
+    var pin = askPin('to delete ' + (keys.length === 1 ? names[0] : keys.length + ' guests'));
+    if(pin === null) return;
+    function done(msg){ removeLocal(keys); picked = {}; showArchive(); arcStatus.textContent = msg; track('record: deleted ' + keys.length + ' by admin', 'record'); }
+    if(!DB_URL){ done('Deleted ' + names.join(', ') + ' from this device.'); return; }
+    if(navigator.onLine === false){ arcStatus.textContent = 'No internet connection. Nothing was deleted. Try again when you are online.'; return; }
+    arcDelete.disabled = true;
+    arcStatus.textContent = 'Deleting…';
+    fetch(DB_URL, {method: 'POST', headers: {'Content-Type': 'text/plain;charset=utf-8'}, body: JSON.stringify({action: 'delete', pin: pin, names: names})})
+      .then(function(r){ return r.json(); })
+      .then(function(res){
+        if(res && res.ok && typeof res.deleted === 'number'){
+          if(res.totals) dbTotals = res.totals;
+          done('Deleted ' + names.join(', ') + ' from this device and ' + res.deleted + (res.deleted === 1 ? ' card' : ' cards') + ' from the shared Google Sheet.');
+        } else if(res && res.ok){
+          arcStatus.textContent = 'The Google Sheet script is an older version that cannot delete. Nothing was deleted. In Apps Script use Deploy > Manage deployments > Edit > New version > Deploy, then try again.';
+        } else {
+          arcStatus.textContent = (res && res.error === 'locked' ? 'Too many wrong PINs on the Google Sheet. Try again in a minute.'
+            : res && res.error === 'pin' ? 'The Google Sheet did not accept the PIN. Its script may have a different PIN.'
+            : 'The Google Sheet could not delete them.') + ' Nothing was deleted.';
+        }
+      })
+      .catch(function(){ arcStatus.textContent = 'Could not reach the Google Sheet. Nothing was deleted. Try again in a moment.'; })
+      .then(showPicked);
+  });
+  arcClear.addEventListener('click', function(){
+    if(askPin('to clear the guest record on this device') === null) return;
     if(!confirm('Clear the whole guest record on this device? Download it first if you want to keep a copy.')) return;
     store(ARCHIVE_KEY, '{}'); store(MERGED_KEY, '[]'); showArchive();
     arcStatus.textContent = 'The record on this device is now empty.';
     track('record: cleared by admin', 'record');
   });
-  showArchive();
+  showAdmin();
   dbBackfill(); dbSync();
 
   // ---------- own design ----------

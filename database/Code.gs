@@ -11,6 +11,8 @@
  *
  * POST (from the page): {"rows":[{id, at, name, admits, how, by, device, times}]}
  *   Rows whose id is already in Sends are skipped, so a retry never adds a card twice.
+ * POST {"action":"delete", "pin":"...", "names":["..."]} (admin, from the page): removes every row in Sends
+ *   for those guests and rebuilds Guests. Needs the admin PIN; three wrong PINs lock it for a minute.
  * GET: {"ok":true, "guests":N, "people":N} - totals only; guest names are never sent out.
  */
 
@@ -23,6 +25,7 @@ function doPost(e) {
   var lock = LockService.getScriptLock();
   try {
     var body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    if (body.action === 'delete') { lock.waitLock(30000); return json_(deleteGuests_(body)); }
     var rows = Array.isArray(body.rows) ? body.rows.slice(0, MAX_ROWS) : [];
     lock.waitLock(30000);
     var sh = sheet_(SENDS, SEND_HEAD);
@@ -54,6 +57,40 @@ function doPost(e) {
   }
 }
 
+function deleteGuests_(body) {
+  var props = PropertiesService.getScriptProperties();
+  if (!pinOk_(props, String(body.pin || ''))) {
+    return {ok: false, error: Date.now() < Number(props.getProperty('pinLockedUntil') || 0) ? 'locked' : 'pin'};
+  }
+  var keys = {};
+  (Array.isArray(body.names) ? body.names : []).forEach(function (n) { var k = key_(text_(n, 200)); if (k) keys[k] = true; });
+  var sh = sheet_(SENDS, SEND_HEAD), n = sh.getLastRow() - 1, deleted = 0;
+  if (n > 0) {
+    var data = sh.getRange(2, 1, n, SEND_HEAD.length).getValues();
+    var keep = data.filter(function (r) { return !keys[key_(r[2])]; });
+    deleted = data.length - keep.length;
+    if (deleted) {
+      // Text read back from the sheet loses its leading ' so it is added again before writing.
+      keep.forEach(function (r) { r[2] = cell_(r[2]); r[4] = cell_(r[4]); r[5] = cell_(r[5]); });
+      sh.getRange(2, 1, n, SEND_HEAD.length).clearContent();
+      if (keep.length) sh.getRange(2, 1, keep.length, SEND_HEAD.length).setValues(keep);
+      rebuildGuests_();
+    }
+  }
+  return {ok: true, deleted: deleted, totals: totals_()};
+}
+
+// Checks the admin PIN; three wrong PINs lock it for a minute.
+function pinOk_(props, pin) {
+  if (Date.now() < Number(props.getProperty('pinLockedUntil') || 0)) return false;
+  if (sha256_(ADMIN_SALT + pin.trim()) === ADMIN_PIN_HASH) { props.setProperty('pinTries', '0'); return true; }
+  var tries = Number(props.getProperty('pinTries') || 0) + 1;
+  if (tries >= 3) { props.setProperty('pinLockedUntil', String(Date.now() + 60000)); tries = 0; }
+  props.setProperty('pinTries', String(tries));
+  return false;
+}
+function key_(name) { return String(name).replace(/^'/, '').replace(/\s+/g, ' ').trim().toLowerCase(); }
+
 function doGet() {
   try { var t = totals_(); t.ok = true; return json_(t); }
   catch (err) { return json_({ok: false, error: String(err)}); }
@@ -61,6 +98,37 @@ function doGet() {
 
 // Run this from the editor (select rebuildGuests, press Run) after editing the Sends sheet by hand.
 function rebuildGuests() { rebuildGuests_(); }
+
+// Admin menu: "Invitations > Update guest list" at the top of the Sheet. It asks for the admin PIN
+// (the same PIN as "Clear this record (admin)" on the website), so only the admin can use it.
+// Only a salted SHA-256 hash of the PIN is kept here; it must match ADMIN_PIN_HASH in index.html.
+var ADMIN_PIN_HASH = '025f4b7739b38cfe08da54b7eedc63e4a89a332c19ba7ac1c2590e9c74da2dde';
+var ADMIN_SALT = 'invitation-card-maker-admin:';
+
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu('Invitations (admin)')
+    .addItem('Update guest list', 'adminUpdateGuests')
+    .addToUi();
+}
+
+function adminUpdateGuests() {
+  var ui = SpreadsheetApp.getUi(), ss = SpreadsheetApp.getActiveSpreadsheet();
+  var props = PropertiesService.getScriptProperties();
+  if (Date.now() < Number(props.getProperty('pinLockedUntil') || 0)) { ui.alert('Too many wrong PINs. Try again in a minute.'); return; }
+  var res = ui.prompt('Admin PIN', 'Enter the admin PIN to update the guest list.', ui.ButtonSet.OK_CANCEL);
+  if (res.getSelectedButton() !== ui.Button.OK) return;
+  if (!pinOk_(props, res.getResponseText())) { ui.alert('Wrong PIN.'); return; }
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try { rebuildGuests_(); } finally { lock.releaseLock(); }
+  var t = totals_();
+  ss.toast(t.guests + ' guests, ' + t.people + ' people.', 'Guest list updated', 5);
+}
+
+function sha256_(text) {
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, text, Utilities.Charset.UTF_8)
+    .map(function (b) { return ('0' + (b & 255).toString(16)).slice(-2); }).join('');
+}
 
 function rebuildGuests_() {
   var sh = sheet_(SENDS, SEND_HEAD), g = sheet_(GUESTS, GUEST_HEAD);
