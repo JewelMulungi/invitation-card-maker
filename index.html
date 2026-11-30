@@ -888,6 +888,7 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
   var listStatus = document.getElementById('listStatus'), listSummary = document.getElementById('listSummary');
   var guestsEl = document.getElementById('guests');
   var GUESTS = [], busy = false;
+  var LIST_DUPS = [];
 
   function u16(b, i){ return b[i] | (b[i+1] << 8); }
   function u32(b, i){ return (b[i] | (b[i+1] << 8) | (b[i+2] << 16) | (b[i+3] << 24)) >>> 0; }
@@ -996,14 +997,29 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
     });
     return list;
   }
+  // Marks repeats (g.dupOf = position of the first copy) and returns them for the summary.
+  function findDuplicates(list){
+    var first = {}, dups = [];
+    list.forEach(function(g, i){
+      var k = guestKey(g.name);
+      if(first[k] === undefined){ first[k] = i; return; }
+      var f = list[first[k]];
+      g.dupOf = first[k];
+      dups.push({name: f.name, a: first[k] + 1, b: i + 1, admits: f.admits !== g.admits ? [f.admits || 'none', g.admits || 'none'] : null});
+    });
+    return dups;
+  }
 
   function showGuests(){
+    var arc = archive();
     guestsEl.innerHTML = '';
     GUESTS.forEach(function(g, i){
       var li = document.createElement('li'), b = document.createElement('button');
       b.type = 'button';
       var s1 = document.createElement('span'); s1.textContent = g.name;
-      var s2 = document.createElement('small'); s2.textContent = g.admits ? 'admits ' + g.admits : 'no admits number';
+      var s2 = document.createElement('small');
+      s2.textContent = g.dupOf != null ? 'same as no. ' + (g.dupOf + 1) + ', skipped'
+        : (g.admits ? 'admits ' + g.admits : 'no admits number') + (arc[guestKey(g.name)] ? ' · sent before' : '');
       b.appendChild(s1); b.appendChild(s2);
       b.addEventListener('click', function(){
         nameIn.value = g.name; admitIn.value = g.admits.replace(/\D+/g, ''); draw();
@@ -1014,8 +1030,17 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
       li.appendChild(b); guestsEl.appendChild(li);
     });
     var missing = GUESTS.filter(function(g){ return !g.admits; }).length;
-    listSummary.textContent = GUESTS.length + (GUESTS.length === 1 ? ' guest' : ' guests') + ' found.' +
+    var unique = GUESTS.filter(function(g){ return g.dupOf == null; }).length;
+    listSummary.textContent = unique + (unique === 1 ? ' guest' : ' guests') + ' found.' +
       (missing ? ' ' + missing + (missing === 1 ? ' has' : ' have') + ' no admits number, so the blank stays empty on ' + (missing === 1 ? 'that card.' : 'those cards.') : '');
+    if(LIST_DUPS.length){
+      listSummary.textContent += ' ' + LIST_DUPS.length + (LIST_DUPS.length === 1 ? ' name appears' : ' names appear') +
+        ' more than once; only the first is made into a card: ' +
+        LIST_DUPS.map(function(d){ return d.name + ' (no. ' + d.a + ' and ' + d.b + ')'; }).join(', ') + '.';
+      var clash = LIST_DUPS.filter(function(d){ return d.admits; });
+      if(clash.length) listSummary.textContent += ' Check the admits for ' +
+        clash.map(function(d){ return d.name + ': ' + d.admits[0] + ' or ' + d.admits[1]; }).join('; ') + '.';
+    }
     listCtl.hidden = !GUESTS.length;
   }
   function openList(file){
@@ -1026,12 +1051,12 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
     new Response(file).arrayBuffer().then(function(buf){
       return isCsv ? readCsv(new TextDecoder().decode(buf)) : readXlsx(buf);
     }).then(function(rows){
-      GUESTS = toGuests(rows); showGuests();
+      GUESTS = toGuests(rows); LIST_DUPS = findDuplicates(GUESTS); showGuests();
       listStatus.textContent = GUESTS.length ? 'Check the list, then save all the cards.' : 'No names were found. Make sure the file has a Name column on its first sheet.';
       track('guest-list: ' + GUESTS.length + ' guests', 'guest-list');
       recordLoaded(GUESTS);
     }).catch(function(){
-      GUESTS = []; showGuests();
+      GUESTS = []; LIST_DUPS = []; showGuests();
       listStatus.textContent = 'This file could not be read. Save it from Excel as .xlsx or CSV and try again.';
     });
   }
@@ -1075,15 +1100,16 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
   }
   // kind: 'one' = every card in one PDF; 'zip' = one file per guest (PDF or JPG, as chosen) in a ZIP.
   function saveAll(kind){
-    if(busy || !GUESTS.length) return;
+    var todo = GUESTS.filter(function(g){ return g.dupOf == null; });  // repeated names get one card
+    if(busy || !todo.length) return;
     var ext = kind === 'one' ? 'pdf' : listKind();
     if(ext === 'pdf' && !(window.jspdf && window.jspdf.jsPDF)){ listStatus.textContent = 'Could not create the file. Refresh the page and try again.'; return; }
     busy = true;
     var doc = null, entries = [], used = {}, i = 0;
     function step(){
-      if(i >= GUESTS.length) return Promise.resolve();
-      var g = GUESTS[i++];
-      listStatus.textContent = 'Making card ' + i + ' of ' + GUESTS.length + '...';
+      if(i >= todo.length) return Promise.resolve();
+      var g = todo[i++];
+      listStatus.textContent = 'Making card ' + i + ' of ' + todo.length + '...';
       paint(g.name, g.admits.replace(/\D+/g, ''));
       if(kind === 'one'){
         if(!doc) doc = newPdf();
@@ -1101,15 +1127,15 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
       var msg, what;
       if(kind === 'one'){
         doc.setProperties({title: 'Wedding invitations'});
-        msg = plainDownload(doc.output('blob'), 'Wedding invitations - ' + GUESTS.length + ' guests.pdf');
+        msg = plainDownload(doc.output('blob'), 'Wedding invitations - ' + todo.length + ' guests.pdf');
         what = 'save-all-pdf';
       } else {
-        msg = plainDownload(makeZip(entries), 'Wedding invitations - ' + GUESTS.length + ' guests' + (ext === 'jpg' ? ' (pictures)' : '') + '.zip');
+        msg = plainDownload(makeZip(entries), 'Wedding invitations - ' + todo.length + ' guests' + (ext === 'jpg' ? ' (pictures)' : '') + '.zip');
         what = ext === 'jpg' ? 'save-all-pictures' : 'save-all-zip';
       }
       listStatus.textContent = msg;
-      track(what + ': ' + GUESTS.length + ' cards', what);
-      recordGuests(GUESTS.map(function(g){ return {name: g.name, admits: g.admits.replace(/\D+/g, '')}; }),
+      track(what + ': ' + todo.length + ' cards', what);
+      recordGuests(todo.map(function(g){ return {name: g.name, admits: g.admits.replace(/\D+/g, '')}; }),
         kind === 'one' ? 'Guest list, one PDF' : ext === 'jpg' ? 'Guest list, pictures' : 'Guest list, PDFs');
     }).catch(function(){
       listStatus.textContent = 'Something went wrong while making the cards. Refresh the page and try again.';
