@@ -622,7 +622,8 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
   // "Download record (CSV)" saves it as a file for Excel or Google Sheets. Records from other devices
   // can be merged in by adding their CSV files, so one device can hold the complete archive.
   var ARCHIVE_KEY = 'invited-archive', SENDER_KEY = 'invited-sender', MERGED_KEY = 'invited-merged';
-  var CSV_HEAD = ['Guest name', 'Admits', 'First sent', 'Last sent', 'Times sent', 'How (last)', 'Sent by (last)', 'Sent by (all)'];
+  var CSV_HEAD = ['Guest name', 'Admits', 'First sent', 'Last sent', 'Times sent', 'How (last)', 'Sent by (last)', 'Sent by (all)', 'Device'];
+  var MERGED_TIMES_KEY = 'invited-merged-times';  // {device: {guest key: times already merged}}
   var senderIn = document.getElementById('sender');
   function store(key, val){
     try{ if(val === undefined) return localStorage.getItem(key); localStorage.setItem(key, val); return true; }catch(e){ return null; }
@@ -639,11 +640,11 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
   function addEntry(arc, e){
     var k = guestKey(e.name); if(!k) return;
     var r = arc[k];
-    if(!r){ arc[k] = {name: e.name, admits: e.admits || '', first: e.first, last: e.last, times: e.times || 1, how: e.how || '', by: e.by || '', all: e.all || e.by || ''}; return; }
+    if(!r){ arc[k] = {name: e.name, admits: e.admits || '', first: e.first, last: e.last, times: (e.times == null ? 1 : e.times), how: e.how || '', by: e.by || '', all: e.all || e.by || ''}; return; }
     if(e.first && (!r.first || e.first < r.first)) r.first = e.first;
     if(e.last && (!r.last || e.last >= r.last)){ r.last = e.last; r.how = e.how || r.how; if(e.by) r.by = e.by; if(e.admits) r.admits = e.admits; }
     else if(!r.admits && e.admits) r.admits = e.admits;
-    r.times = (r.times || 0) + (e.times || 1);
+    r.times = (r.times || 0) + (e.times == null ? 1 : e.times);
     r.all = joinNames(r.all, e.all || e.by);
   }
   // how: 'PDF', 'Picture', 'Shared', 'Guest list, one PDF', ...
@@ -1199,7 +1200,7 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
   function archiveCsv(){
     var lines = [CSV_HEAD.map(csvCell).join(',')];
     rowsByLast().forEach(function(r){
-      lines.push([r.name, r.admits, localTime(r.first), localTime(r.last), r.times, r.how, r.by, r.all].map(csvCell).join(','));
+      lines.push([r.name, r.admits, localTime(r.first), localTime(r.last), r.times, r.how, r.by, r.all, deviceId()].map(csvCell).join(','));
     });
     return '﻿' + lines.join('\r\n') + '\r\n';
   }
@@ -1214,16 +1215,25 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
     var col = {}; CSV_HEAD.forEach(function(h){ col[h] = head.indexOf(h.toLowerCase()); });
     if(col['Guest name'] < 0) return -1;
     var arc = archive(), added = [];
+    var mt = loadJson(MERGED_TIMES_KEY, {}), me = deviceId();
     rows.slice(1).forEach(function(c){
       function get(h){ var v = col[h] < 0 ? '' : String(c[col[h]] == null ? '' : c[col[h]]).trim(); return v.replace(/^'(?=[=+\-@])/, ''); }
       var name = get('Guest name'); if(!name) return;
       var last = readTime(get('Last sent')) || readTime(get('First sent'));
+      var full = parseInt(get('Times sent'), 10) || 1, dev = get('Device'), times = full;
+      if(dev === me) return;              // this device's own cards are already in its record
+      if(dev){
+        var k = guestKey(name), before = (mt[dev] && mt[dev][k]) || 0;
+        (mt[dev] = mt[dev] || {})[k] = Math.max(before, full);
+        times = Math.max(0, full - before); // only the sends this file adds
+      }
       var e = {name: name, admits: get('Admits').replace(/\D+/g, ''), first: readTime(get('First sent')) || last, last: last,
-        times: parseInt(get('Times sent'), 10) || 1, how: get('How (last)'), by: get('Sent by (last)'),
+        times: times, fullTimes: full, how: get('How (last)'), by: get('Sent by (last)'),
         all: get('Sent by (all)') || get('Sent by (last)')};
       addEntry(arc, e); added.push(e);
     });
     store(ARCHIVE_KEY, JSON.stringify(arc));
+    store(MERGED_TIMES_KEY, JSON.stringify(mt));
     return added;
   }
 
@@ -1266,7 +1276,7 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
         // Same guest + same first-sent second = same id, so adding a file twice never stores it twice.
         dbQueue(rows.map(function(e){
           return {id: 'merged-' + guestKey(e.name) + '-' + String(e.first || '').slice(0, 19), at: e.last || e.first,
-            name: e.name, admits: e.admits, how: 'Merged record', by: e.by, device: deviceId(), times: e.times || 1};
+            name: e.name, admits: e.admits, how: 'Merged record', by: e.by, device: deviceId(), times: e.fullTimes || 1};
         }));
       });
       showArchive();
@@ -1378,7 +1388,7 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
     adminCall({action: 'check', pin: pin}).then(function(res){
       if(!res || !res.ok){ arcStatus.textContent = pinMessage(res); return; }
       if(!confirm('Clear the whole guest record on this device? Download it first if you want to keep a copy.')) return;
-      store(ARCHIVE_KEY, '{}'); store(MERGED_KEY, '[]'); showArchive();
+      store(ARCHIVE_KEY, '{}'); store(MERGED_KEY, '[]'); store(MERGED_TIMES_KEY, '{}'); showArchive();
       arcStatus.textContent = 'The record on this device is now empty.';
       track('record: cleared by admin', 'record');
     }).catch(function(){ arcStatus.textContent = 'Could not reach the Google Sheet. Nothing was cleared.'; });
