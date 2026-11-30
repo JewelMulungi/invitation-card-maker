@@ -21,7 +21,8 @@ Anyone can download the record, but only the admin can clear it: open the page w
 Every card saved, sent or shared can also be stored in one Google Sheet, so the cards made on every phone and computer are in a single place. The Sheet has two tabs:
 
 - **Sends**: one row for every card, from every device: ID, time sent, guest name, admits, how it was sent, who sent it, device, times, and when the database received it.
-- **Guests**: one row per guest, rebuilt after every upload: first and last sent, times sent, how it was sent last, and who sent it. It has the same columns as the CSV record.
+- **Guests**: one row per guest whose card was sent, rebuilt after every upload: first and last sent, times sent, how it was sent last, and who sent it. It has the same columns as the CSV record.
+- **Not sent yet**: every name from an Excel guest list that was opened on the page but has no card sent yet. All names in a list are uploaded as soon as the file is opened (How = "Loaded, not sent"); they don't count as invited. Opening the same list again on the same device doesn't add them twice.
 
 Set it up once:
 
@@ -35,6 +36,6 @@ How it works:
 - After each card is saved or sent, the page uploads it. Cards made offline wait in that browser's queue and are uploaded when it is back online. Each card has its own ID, so a retry never adds it twice.
 - The first time a browser connects, the guests already in its local record are uploaded too.
 - The "Invited so far · all devices" counter then shows totals from the database. The "Invited guests record" panel says whether this device's cards have all been uploaded.
-- The page can only add rows and read the two totals. Guest names are never sent back to the page. Clearing a device's record (admin) does not touch the database. To fix a mistake, edit or delete rows in **Sends** yourself, then in Apps Script run `rebuildGuests`.
+- The page can only add rows and read the two totals. Guest names are never sent back to the page. Clearing a device's record (admin) does not touch the database. To remove guests, open the page with `#admin`, tick them in "Invited guests record" and choose "Delete selected guests" (admin PIN): they are removed from that browser and from the Sheet. Or delete rows in **Sends** yourself, then choose **Invitations (admin) > Update guest list** in the Sheet (admin PIN).
 - If you change `Code.gs` later, use **Deploy > Manage deployments > Edit > New version** so the URL stays the same.
 - Anyone who finds the web app URL in the page source could add junk rows. Check the Sends tab if anything looks wrong.

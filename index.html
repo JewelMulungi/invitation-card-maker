@@ -659,6 +659,19 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
     showArchive();
   }
 
+  // Every name in a guest list is sent to the database as soon as the file is opened, marked
+  // "Loaded, not sent", even if no card is made. These rows do not count as invited (the Sheet lists them
+  // under "Not sent yet" until a card is sent). The id is fixed per device, guest and admits, so opening
+  // the same list again does not add the names twice.
+  function recordLoaded(list){
+    var at = new Date().toISOString(), by = senderIn.value.trim();
+    dbQueue(list.filter(function(g){ return g.name; }).map(function(g){
+      var admits = String(g.admits || '').replace(/\D+/g, '');
+      return {id: 'loaded-' + deviceId() + '-' + guestKey(g.name) + '-' + admits, at: at, name: g.name, admits: admits,
+        how: 'Loaded, not sent', by: by, device: deviceId(), times: 1};
+    }));
+  }
+
   // ---------- shared database (Google Sheet) ----------
   // Every card saved or sent is also uploaded to a Google Sheet, so cards made on every phone and computer
   // end up in one place. Set DB_URL to the Apps Script web app URL (see database/Code.gs and README.md);
@@ -1015,6 +1028,7 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
       GUESTS = toGuests(rows); showGuests();
       listStatus.textContent = GUESTS.length ? 'Check the list, then save all the cards.' : 'No names were found. Make sure the file has a Name column on its first sheet.';
       track('guest-list: ' + GUESTS.length + ' guests', 'guest-list');
+      recordLoaded(GUESTS);
     }).catch(function(){
       GUESTS = []; showGuests();
       listStatus.textContent = 'This file could not be read. Save it from Excel as .xlsx or CSV and try again.';

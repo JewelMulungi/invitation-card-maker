@@ -6,8 +6,10 @@
  * Execute as: Me, Who has access: Anyone. Put the web app URL in DB_URL in index.html.
  *
  * Sheets (made automatically):
- *   Sends  - one row for every card saved, sent or shared, from every device. Never edited by the script.
- *   Guests - one row per guest, rebuilt from Sends after every upload (first/last sent, times, who sent it).
+ *   Sends  - one row for every card saved, sent or shared, from every device, and one row for every name
+ *            in a guest list when the list is opened (How = "Loaded, not sent"). Never edited by the script.
+ *   Guests - one row per guest whose card was sent, rebuilt from Sends after every upload.
+ *   Not sent yet - names from opened guest lists that have no card sent yet, rebuilt the same way.
  *
  * POST (from the page): {"rows":[{id, at, name, admits, how, by, device, times}]}
  *   Rows whose id is already in Sends are skipped, so a retry never adds a card twice.
@@ -16,7 +18,8 @@
  * GET: {"ok":true, "guests":N, "people":N} - totals only; guest names are never sent out.
  */
 
-var SENDS = 'Sends', GUESTS = 'Guests';
+var SENDS = 'Sends', GUESTS = 'Guests', NOT_SENT = 'Not sent yet', LOADED = 'Loaded, not sent';
+var NOT_SENT_HEAD = ['Guest name', 'Admits', 'First loaded', 'Last loaded', 'Loaded by'];
 var SEND_HEAD = ['ID', 'Time sent', 'Guest name', 'Admits', 'How', 'Sent by', 'Device', 'Times', 'Received'];
 var GUEST_HEAD = ['Guest name', 'Admits', 'First sent', 'Last sent', 'Times sent', 'How (last)', 'Sent by (last)', 'Sent by (all)'];
 var MAX_ROWS = 1000;  // per upload
@@ -131,24 +134,42 @@ function sha256_(text) {
 }
 
 function rebuildGuests_() {
-  var sh = sheet_(SENDS, SEND_HEAD), g = sheet_(GUESTS, GUEST_HEAD);
+  var sh = sheet_(SENDS, SEND_HEAD);
   var data = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, SEND_HEAD.length).getValues() : [];
   data.sort(function (a, b) { return time_(a[1]) - time_(b[1]); });
-  var by = {}, order = [];
+  var by = {}, order = [], loaded = {}, loadedOrder = [];
   data.forEach(function (r) {
-    var name = String(r[2]).replace(/^'/, ''), key = name.replace(/\s+/g, ' ').trim().toLowerCase();
+    var name = String(r[2]).replace(/^'/, ''), key = key_(name);
     if (!key) return;
-    var who = String(r[5]).replace(/^'/, ''), x = by[key];
+    var who = String(r[5]).replace(/^'/, ''), how = String(r[4]).replace(/^'/, ''), x;
+    if (how === LOADED) {
+      x = loaded[key];
+      if (!x) { x = loaded[key] = {name: name, admits: '', first: r[1], last: r[1], by: ''}; loadedOrder.push(key); }
+      x.name = name; x.last = r[1];
+      if (String(r[3])) x.admits = String(r[3]);
+      if (who) x.by = who;
+      return;
+    }
+    x = by[key];
     if (!x) { x = by[key] = {name: name, admits: '', first: r[1], last: r[1], times: 0, how: '', by: '', all: []}; order.push(key); }
     x.name = name; x.last = r[1]; x.times += Number(r[7]) || 1;
     if (String(r[3])) x.admits = String(r[3]);
-    x.how = String(r[4]).replace(/^'/, '');
+    x.how = how;
     if (who) { x.by = who; if (x.all.indexOf(who) < 0) x.all.push(who); }
   });
   var out = order.map(function (k) { var x = by[k]; return [cell_(x.name), x.admits, x.first, x.last, x.times, cell_(x.how), cell_(x.by), cell_(x.all.join(', '))]; });
-  out.sort(function (a, b) { return time_(b[3]) - time_(a[3]); });
-  if (g.getLastRow() > 1) g.getRange(2, 1, g.getLastRow() - 1, GUEST_HEAD.length).clearContent();
-  if (out.length) g.getRange(2, 1, out.length, GUEST_HEAD.length).setValues(out);
+  writeTab_(GUESTS, GUEST_HEAD, out);
+  var notSent = loadedOrder.filter(function (k) { return !by[k]; })
+    .map(function (k) { var x = loaded[k]; return [cell_(x.name), x.admits, x.first, x.last, cell_(x.by)]; });
+  writeTab_(NOT_SENT, NOT_SENT_HEAD, notSent);
+}
+
+// Replaces a summary tab's rows (newest first by column 4) and formats its two date columns.
+function writeTab_(name, head, rows) {
+  var g = sheet_(name, head);
+  rows.sort(function (a, b) { return time_(b[3]) - time_(a[3]); });
+  if (g.getLastRow() > 1) g.getRange(2, 1, g.getLastRow() - 1, head.length).clearContent();
+  if (rows.length) g.getRange(2, 1, rows.length, head.length).setValues(rows);
   g.getRange('C:D').setNumberFormat('yyyy-mm-dd hh:mm');
 }
 
