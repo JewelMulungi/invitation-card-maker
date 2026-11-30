@@ -560,7 +560,7 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
       <div class="status" id="arcStatus" role="status"></div>
       <p class="hint" id="dbStatus" hidden></p>
       <button class="btn ghost" id="arcClose" type="button">Close</button>
-      <p class="hint">Every card saved or sent from this browser is added here, one line per guest. This list stays on this device (cards are also stored in the shared guest database when it is set up), so download it now and then to keep a copy. Each person making cards can send you their CSV file, and "Add a record from another device" combines them into one complete list.</p>
+      <p class="hint">Every card saved or sent from this browser is added here, one line per guest. This list stays on this device (cards are also stored in the shared guest database when it is set up), so download it now and then to keep a copy. <span id="mergeHint">Each person making cards can send you their CSV file, and "Add a record from another device" combines them into one complete list.</span></p>
       <button class="btn" id="arcDelete" type="button" hidden disabled>Delete selected guests (admin)</button>
       <button class="btn ghost" id="arcLoadAll" type="button" hidden>Show every guest in the Google Sheet (admin)</button>
       <button class="link-btn" id="arcClear" type="button" hidden>Clear this record (admin)</button>
@@ -1132,6 +1132,14 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
   var arcOpen = document.getElementById('arcOpen'), arcPanel = document.getElementById('arcPanel');
   var arcSummary = document.getElementById('arcSummary'), arcList = document.getElementById('arcList');
   var arcStatus = document.getElementById('arcStatus'), arcMergeFile = document.getElementById('arcMergeFile');
+  var arcMergePick = document.getElementById('arcMergePick'), mergeHint = document.getElementById('mergeHint');
+  // With the shared Google Sheet every phone uploads its own cards, so merging CSV files is only needed
+  // for a phone that never went online; then it is for the admin only.
+  function showMerge(){
+    var on = !DB_URL || isAdmin();
+    arcMergePick.hidden = mergeHint.hidden = !on;
+    arcMergePick.textContent = DB_URL ? 'Add the record of a phone that never went online (admin)' : 'Add a record from another device';
+  }
   function rowsByLast(){
     var arc = archive();
     return Object.keys(arc).map(function(k){ return arc[k]; }).sort(function(a, b){ return (b.last || '').localeCompare(a.last || ''); });
@@ -1205,17 +1213,18 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
     var head = (rows[0] || []).map(function(h){ return String(h).trim().toLowerCase(); });
     var col = {}; CSV_HEAD.forEach(function(h){ col[h] = head.indexOf(h.toLowerCase()); });
     if(col['Guest name'] < 0) return -1;
-    var arc = archive(), n = 0;
+    var arc = archive(), added = [];
     rows.slice(1).forEach(function(c){
       function get(h){ var v = col[h] < 0 ? '' : String(c[col[h]] == null ? '' : c[col[h]]).trim(); return v.replace(/^'(?=[=+\-@])/, ''); }
       var name = get('Guest name'); if(!name) return;
       var last = readTime(get('Last sent')) || readTime(get('First sent'));
-      addEntry(arc, {name: name, admits: get('Admits').replace(/\D+/g, ''), first: readTime(get('First sent')) || last, last: last,
-        times: parseInt(get('Times sent'), 10) || 1, how: get('How (last)'), by: get('Sent by (last)'), all: get('Sent by (all)') || get('Sent by (last)')});
-      n++;
+      var e = {name: name, admits: get('Admits').replace(/\D+/g, ''), first: readTime(get('First sent')) || last, last: last,
+        times: parseInt(get('Times sent'), 10) || 1, how: get('How (last)'), by: get('Sent by (last)'),
+        all: get('Sent by (all)') || get('Sent by (last)')};
+      addEntry(arc, e); added.push(e);
     });
     store(ARCHIVE_KEY, JSON.stringify(arc));
-    return n;
+    return added;
   }
 
   var counter = document.getElementById('counter'), lastCount = null;
@@ -1245,14 +1254,20 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
       'Saved the record of ' + rows.length + ' guests. Check your Downloads. It opens in Excel, or in Google Sheets with File > Import.');
     track('record: download ' + rows.length, 'record');
   });
-  document.getElementById('arcMergePick').addEventListener('click', function(){ arcMergeFile.value = ''; arcMergeFile.click(); });
+  arcMergePick.addEventListener('click', function(){ arcMergeFile.value = ''; arcMergeFile.click(); });
   arcMergeFile.addEventListener('change', function(){
     var files = Array.prototype.slice.call(arcMergeFile.files || []), added = 0, skipped = 0, bad = 0;
     Promise.all(files.map(function(f){ return new Response(f).text().then(function(t){ return {name: f.name, text: t}; }); })).then(function(list){
       list.forEach(function(f){
         if(!rememberFile(f.text)){ skipped++; return; }
-        var n = mergeCsv(f.text);
-        if(n < 0) bad++; else added += n;
+        var rows = mergeCsv(f.text);
+        if(rows === -1){ bad++; return; }
+        added += rows.length;
+        // Same guest + same first-sent second = same id, so adding a file twice never stores it twice.
+        dbQueue(rows.map(function(e){
+          return {id: 'merged-' + guestKey(e.name) + '-' + String(e.first || '').slice(0, 19), at: e.last || e.first,
+            name: e.name, admits: e.admits, how: 'Merged record', by: e.by, device: deviceId(), times: e.times || 1};
+        }));
       });
       showArchive();
       arcStatus.textContent = (added ? 'Added ' + added + ' lines to the record. Guests already in it were combined, not repeated.' : 'Nothing new was added.') +
@@ -1276,6 +1291,7 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
     arcLoadAll.hidden = !on || !DB_URL;
     if(!on){ picked = {}; sheetGuests = null; adminPin = null; }
     showArchive();
+    showMerge();
   }
   function showPicked(){
     var n = Object.keys(picked).length;
