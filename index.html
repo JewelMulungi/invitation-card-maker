@@ -613,9 +613,8 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
   function track(path, title){
     try{ if(window.goatcounter && goatcounter.count) goatcounter.count({path:path, title:title || path, event:true}); }catch(e){}
   }
-  function trackCard(action){
-    track(action + ': ' + (nameIn.value.trim() || 'guest') + ' (admits ' + (admitIn.value.trim() || '-') + ')', action);
-  }
+  // Only the action is counted. Guest names stay on the device and in the Google Sheet.
+  function trackCard(action){ track(action, action); }
 
   // ---------- record of invited guests (CSV archive) ----------
   // Every card saved or sent is added to a record kept in this browser (localStorage), one entry per guest.
