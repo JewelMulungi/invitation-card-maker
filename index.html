@@ -460,6 +460,13 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px soli
 .counter.bump b{animation:bump .5s ease}
 @keyframes bump{40%{color:#c2185b}}
 @media (prefers-reduced-motion:reduce){.counter.bump b{animation:none}}
+/* Countdown to the wedding, under the counter */
+.countdown{margin-top:12px;display:flex;flex-direction:column;gap:6px}
+.cd-units{display:flex;flex-wrap:wrap;gap:6px}
+.cd-unit{display:flex;flex-direction:column;align-items:center;min-width:3.6em;padding:6px 8px;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
+.cd-unit b{font-size:1.35rem;line-height:1.15;color:var(--accent-deep);font-variant-numeric:tabular-nums}
+.cd-unit small{font-size:.72rem;color:var(--ink-soft)}
+.countdown.today .counter-label{font-family:var(--script);font-size:1.9rem;letter-spacing:0;text-transform:none;color:var(--accent-deep)}
 #designPanel,#listPanel,#arcPanel{border-color:var(--accent)}
 .guests{margin:0;padding:0 0 0 2.2em;max-height:260px;overflow:auto;border:1px solid var(--line);border-radius:8px;background:#fff}
 .guests li{padding:0}
@@ -504,6 +511,10 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
         <span aria-hidden="true">&middot;</span>
         <span><b id="countPeople">0</b> <span id="countPeopleWord">people</span></span>
       </button>
+      <div class="countdown" id="countdown" role="timer" aria-label="Countdown to the wedding" hidden>
+        <span class="counter-label" id="cdLabel">Until the wedding &middot; 18 December, 10:00 AM</span>
+        <span class="cd-units" id="cdUnits"></span>
+      </div>
     </header>
     <form class="panel" id="form">
       <div class="field">
@@ -1648,6 +1659,29 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
     designStatus.textContent = 'Back to the standard card. You can choose a picture again at any time.';
     track('own-design: reset', 'own-design');
   });
+
+  // ---------- countdown to the wedding ----------
+  // Counts to the ceremony, Friday 18 December 2026 at 10:00 AM in Kampala (UTC+3), so every phone shows
+  // the same time wherever it is. On the day it says so; from midnight in Kampala after the wedding it is hidden.
+  var WEDDING = Date.UTC(2026, 11, 18, 7, 0, 0), WEDDING_DAY_END = Date.UTC(2026, 11, 18, 21, 0, 0);
+  var cdEl = document.getElementById('countdown'), cdLabel = document.getElementById('cdLabel'), cdUnits = document.getElementById('cdUnits');
+  function showCountdown(){
+    var now = Date.now(), left = Math.floor((WEDDING - now) / 1000);
+    if(now >= WEDDING_DAY_END){ cdEl.hidden = true; return; }
+    cdEl.hidden = false;
+    if(left <= 0){
+      cdEl.className = 'countdown today'; cdUnits.hidden = true; cdLabel.textContent = 'Today is the wedding day!';
+    } else {
+      var parts = [[Math.floor(left / 604800), 'week', 'weeks'], [Math.floor(left % 604800 / 86400), 'day', 'days'],
+        [Math.floor(left % 86400 / 3600), 'hour', 'hours'], [Math.floor(left % 3600 / 60), 'minute', 'minutes'], [left % 60, 'second', 'seconds']];
+      if(!parts[0][0]) parts.shift();   // no "0 weeks" in the last week
+      cdUnits.innerHTML = parts.map(function(x){
+        return '<span class="cd-unit"><b>' + x[0] + '</b><small>' + (x[0] === 1 ? x[1] : x[2]) + '</small></span>';
+      }).join('');
+    }
+    setTimeout(showCountdown, 1000 - Date.now() % 1000 + 20);   // just after the next full second
+  }
+  showCountdown();
 })();
 </script>
 </body>
