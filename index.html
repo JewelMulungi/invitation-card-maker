@@ -423,9 +423,9 @@ input,textarea,select{font-size:16px!important}
   --accent:#6b3a66;
   --accent-deep:#4a2a48;
   --script:"Alex Brush Embedded", "Brush Script MT", cursive;
-  --serif:Georgia, "Times New Roman", serif;
+  --sans:Calibri, Carlito, "Segoe UI", Roboto, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;  /* Calibri where the device has it; phones use their own plain font */
 }
-body{margin:0;background:radial-gradient(55% 35% at 8% 6%, rgba(170,110,160,.18), transparent 70%),radial-gradient(45% 35% at 95% 95%, rgba(107,58,102,.12), transparent 70%),var(--ground);color:var(--ink);font-family:var(--serif);font-size:16px;padding-inline:16px;padding-block:24px 40px}
+body{margin:0;background:radial-gradient(55% 35% at 8% 6%, rgba(170,110,160,.18), transparent 70%),radial-gradient(45% 35% at 95% 95%, rgba(107,58,102,.12), transparent 70%),var(--ground);color:var(--ink);font-family:var(--sans);font-size:17px;padding-inline:16px;padding-block:24px 40px}
 main{max-width:1040px;margin-inline:auto;display:grid;grid-template-columns:minmax(0,1fr);gap:24px}
 @media (min-width:820px){main{grid-template-columns:minmax(0,380px) minmax(0,1fr);align-items:start}.preview{position:sticky;top:16px}}
 .col{display:flex;flex-direction:column;gap:18px;min-width:0}
@@ -495,7 +495,7 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
 </style>
 </head>
 <body>
-<div id="jsWarn" style="max-width:980px;margin:0 auto 18px;padding:14px 16px;border-radius:10px;background:#fff4d6;border:1px solid #e2c46a;color:#4a3a10;font-family:Georgia,serif;line-height:1.45">
+<div id="jsWarn" style="max-width:980px;margin:0 auto 18px;padding:14px 16px;border-radius:10px;background:#fff4d6;border:1px solid #e2c46a;color:#4a3a10;font-family:Calibri,"Segoe UI",Roboto,Arial,sans-serif;line-height:1.45">
   <b>This page can't run in this viewer.</b> Open the file in a web browser instead:<br>
   Android: tap the file, choose <b>Open with &rarr; Chrome</b>.<br>
   iPhone: the Files preview can't run it. Open it in an app with a built-in browser, such as <b>Documents by Readdle</b> (free).
