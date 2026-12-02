@@ -23,6 +23,10 @@
  * Uploads are checked: links in names are dropped, odd times, admits and How values are corrected, and
  *   at most 2,000 new rows are taken in 10 minutes ({ok:false, error:'busy'} after that).
  * POST {"action":"check", "pin":"..."} (admin): {ok:true} when the passphrase is right.
+ * POST {"action":"revoke", "pin":"...", "names":["..."]} (admin, "Reissue card"): sets Revoked at on every token of
+ *   those guests, so their old cards show "cancelled" at the gate; their next card gets a new token. A token made
+ *   before the reissue that reaches the Sheet later (a phone that was offline) is stored as cancelled too.
+ *   A card upload answers with revoked:[...] for any of its tokens that are cancelled, so the phone makes a new one.
  * POST {"action":"list", "pin":"..."} (admin): {ok, sent:[{name, admits}], notSent:[{name, admits}]}.
  *   The passphrase is set in the Sheet with Invitations (admin) > Set admin passphrase.
  * Gate (the page opened with #gate). "code" is the gate code (Invitations (admin) > Set gate code) or the admin
@@ -56,11 +60,12 @@ function doPost(e) {
     var body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     // Admin actions: the passphrase is checked before taking the lock, so the 2-second wait after a
     // wrong one never holds up anyone's card uploads.
-    if (body.action === 'delete' || body.action === 'list' || body.action === 'check') {
+    if (body.action === 'delete' || body.action === 'list' || body.action === 'check' || body.action === 'revoke') {
       var props = PropertiesService.getScriptProperties();
       if (!pinOk_(props, String(body.pin || ''))) return json_({ok: false, error: pinError_(props)});
       if (body.action === 'check') return json_({ok: true});
       lock.waitLock(30000);
+      if (body.action === 'revoke') return json_(revokeGuests_(body));
       return json_(body.action === 'delete' ? deleteGuests_(body) : listGuests_(body));
     }
     // Gate actions: the gate code (or the admin passphrase) is checked first, the same way.
@@ -85,7 +90,7 @@ function doPost(e) {
         if (k && t > (deletedAt[k] || 0)) deletedAt[k] = t;
       });
     }
-    var now = new Date(), add = [], ids = [], tokens = [];
+    var now = new Date(), add = [], ids = [], tokens = [], revoked = [];
     rows.forEach(function (r) {
       var id = text_(r && r.id, 100);
       if (!id) return;
@@ -112,10 +117,10 @@ function doPost(e) {
     if (!rateOk_(add.length)) return json_({ok: false, error: 'busy'});
     if (add.length) {
       sh.getRange(sh.getLastRow() + 1, 1, add.length, SEND_HEAD.length).setValues(add);
-      addTokens_(tokens);
+      revoked = addTokens_(tokens);
       rebuildGuests_();
     }
-    return json_({ok: true, added: add.length, stored: ids, totals: totals_()});
+    return json_({ok: true, added: add.length, stored: ids, totals: totals_(), revoked: revoked});
   } catch (err) {
     return json_({ok: false, error: String(err)});
   } finally {
@@ -227,17 +232,33 @@ function tokenText_(v) { v = String(v == null ? '' : v).trim().toUpperCase(); re
 
 // Adds each token not yet in Tokens once: [token, guest name, issued at]. Two phones that made cards for
 // the same guest offline give that guest two tokens; both stay valid and share the guest's admits.
+// A token issued before its guest's card was reissued or deleted is added as cancelled.
+// Returns the tokens in list that are cancelled, so the phone that sent them stops using them.
 function addTokens_(list) {
-  if (!list.length) return;
-  var sh = sheet_(TOKENS, TOKEN_HEAD), seen = {};
-  if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues().forEach(function (r) { seen[String(r[0])] = true; });
+  if (!list.length) return [];
+  var sh = sheet_(TOKENS, TOKEN_HEAD), seen = {}, cancelledAt = {}, out = [];
+  if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, TOKEN_HEAD.length).getValues().forEach(function (r) {
+    var k = key_(r[1]), t = time_(r[3]);
+    seen[String(r[0])] = r[3] ? 'revoked' : 'ok';
+    if (t > (cancelledAt[k] || 0)) cancelledAt[k] = t;
+  });
   var add = [];
   list.forEach(function (t) {
-    if (seen[t[0]]) return;
-    seen[t[0]] = true;
-    add.push(["'" + t[0], cell_(t[1]), t[2], '']);   // ' keeps a token such as 0123... as text
+    if (seen[t[0]]) { if (seen[t[0]] === 'revoked' && out.indexOf(t[0]) < 0) out.push(t[0]); return; }
+    var c = cancelledAt[key_(t[1])], off = c && time_(t[2]) <= c ? new Date(c) : '';
+    seen[t[0]] = off ? 'revoked' : 'ok';
+    if (off) out.push(t[0]);
+    add.push(["'" + t[0], cell_(t[1]), t[2], off]);   // ' keeps a token such as 0123... as text
   });
   if (add.length) sh.getRange(sh.getLastRow() + 1, 1, add.length, TOKEN_HEAD.length).setValues(add);
+  return out;
+}
+
+// Admin only ("Reissue card"); doPost has already checked the passphrase.
+function revokeGuests_(body) {
+  var keys = {};
+  (Array.isArray(body.names) ? body.names : []).forEach(function (n) { var k = key_(text_(n, 200)); if (k) keys[k] = true; });
+  return {ok: true, revoked: revokeTokens_(keys, new Date())};
 }
 
 // Sets Revoked at on every token of these guests ({key_(name): true}) that is not revoked yet.

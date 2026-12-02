@@ -18,12 +18,16 @@ Anyone can download the record, but only the admin can clear it: open the page w
 
 ## Shared database (Google Sheet)
 
-Every card saved, sent or shared can also be stored in one Google Sheet, so the cards made on every phone and computer are in a single place. The Sheet has four tabs:
+Every card saved, sent or shared can also be stored in one Google Sheet, so the cards made on every phone and computer are in a single place. The Sheet has these tabs (the last two are for the gate; see "Gate check-in" below):
 
 - **Sends**: one row for every card, from every device: ID, time sent, guest name, admits, how it was sent, who sent it, device, times, and when the database received it.
-- **Guests**: one row per guest whose card was sent, rebuilt after every upload: first and last sent, times sent, how it was sent last, and who sent it. It has the same columns as the CSV record, except Device.
+- **Guests**: one row per guest whose card was sent, rebuilt after every upload: first and last sent, times sent, how it was sent last, and who sent it. It has the same columns as the CSV record, except Device, plus **Checked in** (people let in at the gate) and **Over-admitted** (for example "4 of 2") at the end.
 - **Not sent yet**: every name from an Excel guest list that was opened on the page but has no card sent yet. All names in a list are uploaded as soon as the file is opened (How = "Loaded, not sent"); they don't count as invited. Opening the same list again on the same device doesn't add them twice.
 - **Deleted**: each guest the admin deleted from the page, and when. An older card for that guest still waiting on someone's phone is not added back.
+- **Tokens**: one row per gate pass (the code in a card's QR): the pass, the guest, when it was issued, and when it was cancelled (Revoked at).
+- **Check-ins**: one row for each group let in at a gate: time, guest, pass, number of people, gate and phone. Rows are only ever added.
+
+New columns are only ever added at the end of a tab, and an older tab gets its missing headings by itself the next time the script uses it.
 
 Set it up once:
 
@@ -43,3 +47,33 @@ How it works:
 - If you change `Code.gs` later, use **Deploy > Manage deployments > Edit > New version** so the URL stays the same.
 - If a phone is lost before its cards were uploaded, ask its owner for any CSV they downloaded, open the page with `#admin` and add it with "Add the record of a phone that never went online (admin)". Its guests are added to that browser's record and uploaded to the Sheet (How = "Merged record"); adding the same file again adds no rows.
 - Anyone who finds the web app URL in the page source could add junk rows. The script limits this: names with links are dropped, unknown How values are stored as `Other`, and at most 2,000 new rows are taken in 10 minutes. To remove junk, turn on a filter in **Sends** (**Data > Create a filter**), filter the **Device** or **How** column, delete those rows, then choose **Invitations (admin) > Update guest list**. A wrong admin passphrase costs 2 seconds; there is no lockout, so nobody can lock the admin out.
+
+## Gate check-in (QR codes)
+
+This is being tried in `test.html` (with a test copy of the Sheet) and is not in `index.html` yet. Cards made before it have no QR code; at the gate those guests are found by name.
+
+**What the QR code is.** Every card saved, sent or shared gets a QR code in a white square (on the standard card, to the right of the date). It holds the page's address with `#g=` and the guest's pass: 12 random letters and numbers. Each guest has one pass: sending the same guest a card again, from the same phone, gives the same code. The pass is not secret writing; it works because it can't be guessed and the gate accepts only passes that are in the Google Sheet. The real risk is copies (photocopies and screenshots), so the gate counts people: once a card's admits are used up, every further scan of it shows "Already used". A guest who scans their own card with their phone camera sees only "This is your invitation pass. Please show it at the entrance." With "Use my own design", drag the **QR** box onto a plain part of the card.
+
+**Setting the gate code.** In the Sheet choose **Invitations (admin) > Set gate code**. Use at least 8 characters; it is asked twice and stored only as a salted hash in Script Properties, like the admin passphrase (which also works as a gate code). Give it only to the ushers. Script Properties are not copied with a Sheet, so set it in every copy.
+
+**Preparing the gate phones (the day before).**
+
+1. On each usher's phone, open the page with `#gate` at the end of its address (for example `.../invitation-card-maker/#gate`). Use Chrome on Android or Safari on iPhone. The camera needs the page's web address (https); from a downloaded file it may not start, but finding guests by name still works.
+2. Type a gate name (for example "Main gate"; the phone remembers it) and the gate code, then tap **Download guest list**.
+3. Tap **Scan a card**, allow the camera, and scan one test card to check it works.
+4. Leave the page open. The guest list is kept on the phone, so the gate works without internet. If the page was closed, open it again with internet if you can, type the gate code and tap **Carry on**.
+
+**Using the gate.**
+
+- Tap **Scan a card** and hold the card's QR code in front of the camera, or type part of a name in **Find a guest by name** and tap the guest.
+- **Green**: the guest can enter. It shows "Admits N, M already in". Tap **Admit 1**, **Admit 2**, ... for the number of people actually there; the rest can come later.
+- **Amber**: "Already used: M of N admitted at 14:32, Main gate". Usually a copy of the card. **Admit anyway** asks first and is marked in the Sheet as **Over-admitted**.
+- **Red**: a card that is not on the list (for example made after the list was downloaded: find them by name, or ask the organiser), or "This card was cancelled. Ask the organiser."
+- The top shows "People in: X of Y invited" and "Last updated 14:32 · 3 waiting to upload". Check-ins made without internet wait on the phone and upload by themselves every 30 seconds when there is signal; the list is downloaded again every minute, so other gates' check-ins appear. If two gates without internet let in the same card, the Sheet shows it in **Over-admitted** (for example "4 of 2").
+- If the gate code is changed during the event, the phone asks for the new one; nothing waiting is lost.
+
+**Reissuing a card.** If a card was lost or shared too widely: open the page with `#admin`, open "Invited guests record" (or "Show every guest in the Google Sheet"), tick the guests and choose **Reissue card for selected guests (admin)**. Their old card, and every copy of it, shows red at the gate. Then make and send them a new card; it gets a new QR code. If another phone later sends that guest a card with the old code, that phone is told to make the card again.
+
+**After the last guest: End event.** On each gate phone tap **End event**. It uploads anything waiting and then deletes the guest list and the check-ins from the phone. Without internet, it refuses while check-ins are still waiting; try again with signal.
+
+**After the wedding.** Choose **Invitations (admin) > Set gate code** again and set a new code nobody knows, so the old one no longer opens the guest list. The **Check-ins** tab stays as the record of who came.
