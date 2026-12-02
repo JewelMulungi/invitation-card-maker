@@ -11,11 +11,15 @@
  *   Guests - one row per guest whose card was sent, rebuilt from Sends after every upload.
  *   Not sent yet - names from opened guest lists that have no card sent yet, rebuilt the same way.
  *   Deleted - guests the admin deleted, and when. An uploaded card made before that time is not added back.
+ *   Tokens - one row per gate pass (the code in a card's QR): Token, Guest name, Issued at, Revoked at.
+ *            A guest can have more than one (two phones made cards offline); they share one admits count.
+ * New columns are only ever added at the end of a tab. An existing tab gets a missing heading on its next use.
  *
- * POST (from the page): {"rows":[{id, at, name, admits, how, by, device, times}]}
+ * POST (from the page): {"rows":[{id, at, name, admits, how, by, device, times, token}]}
  *   Rows whose id is already in Sends are skipped, so a retry never adds a card twice.
+ *   token is 12 characters of 0-9 and A-Z without I, L, O, U; anything else is stored without it.
  * POST {"action":"delete", "pin":"...", "names":["..."]} (admin, from the page): removes every row in Sends
- *   for those guests and rebuilds Guests. Needs the admin passphrase; each wrong one waits 2 seconds (no lockout).
+ *   for those guests, rebuilds Guests and sets Revoked at on their tokens. Needs the admin passphrase; each wrong one waits 2 seconds (no lockout).
  * Uploads are checked: links in names are dropped, odd times, admits and How values are corrected, and
  *   at most 2,000 new rows are taken in 10 minutes ({ok:false, error:'busy'} after that).
  * POST {"action":"check", "pin":"..."} (admin): {ok:true} when the passphrase is right.
@@ -27,7 +31,9 @@
 var SENDS = 'Sends', GUESTS = 'Guests', NOT_SENT = 'Not sent yet', LOADED = 'Loaded, not sent';
 var NOT_SENT_HEAD = ['Guest name', 'Admits', 'First loaded', 'Last loaded', 'Loaded by'];
 var DELETED = 'Deleted', DELETED_HEAD = ['Guest name', 'Deleted at'];
-var SEND_HEAD = ['ID', 'Time sent', 'Guest name', 'Admits', 'How', 'Sent by', 'Device', 'Times', 'Received'];
+var SEND_HEAD = ['ID', 'Time sent', 'Guest name', 'Admits', 'How', 'Sent by', 'Device', 'Times', 'Received', 'Token'];
+var TOKENS = 'Tokens', TOKEN_HEAD = ['Token', 'Guest name', 'Issued at', 'Revoked at'];
+var TOKEN_RE = /^[0-9A-HJKMNP-TV-Z]{12}$/;   // Crockford base32: no I, L, O or U
 var GUEST_HEAD = ['Guest name', 'Admits', 'First sent', 'Last sent', 'Times sent', 'How (last)', 'Sent by (last)', 'Sent by (all)'];
 var MAX_ROWS = 500;  // was 1000; the page sends at most 500 at a time
 var HOW_OK = ['PDF', 'Picture', 'Shared', 'Guest list, one PDF', 'Guest list, pictures', 'Guest list, PDFs',
@@ -61,7 +67,7 @@ function doPost(e) {
         if (k && t > (deletedAt[k] || 0)) deletedAt[k] = t;
       });
     }
-    var now = new Date(), add = [], ids = [];
+    var now = new Date(), add = [], ids = [], tokens = [];
     rows.forEach(function (r) {
       var id = text_(r && r.id, 100);
       if (!id) return;
@@ -79,8 +85,10 @@ function doPost(e) {
       if (admits && (+admits < 1 || +admits > 99)) admits = '';
       var how = text_(r.how, 60);
       if (HOW_OK.indexOf(how) < 0) how = 'Other';
+      var token = how === LOADED ? '' : tokenText_(r.token);   // a name from an opened list has no card yet
+      if (token) tokens.push([token, name, new Date(at)]);
       add.push([id, new Date(at), cell_(name), admits, how, cell_(text_(r.by, 100)), text_(r.device, 40),
-        Math.max(1, Math.min(99, parseInt(r.times, 10) || 1)), now]);
+        Math.max(1, Math.min(99, parseInt(r.times, 10) || 1)), now, token ? "'" + token : '']);
     });
     // At most 2,000 new rows in 10 minutes. Over that, the page keeps the cards in its queue and tries later.
     var cache = CacheService.getScriptCache(), used = Number(cache.get('rows10m') || 0);
@@ -88,6 +96,7 @@ function doPost(e) {
     if (add.length) cache.put('rows10m', String(used + add.length), 600);
     if (add.length) {
       sh.getRange(sh.getLastRow() + 1, 1, add.length, SEND_HEAD.length).setValues(add);
+      addTokens_(tokens);
       rebuildGuests_();
     }
     return json_({ok: true, added: add.length, stored: ids, totals: totals_()});
@@ -109,7 +118,7 @@ function deleteGuests_(body) {
     deleted = data.length - keep.length;
     if (deleted) {
       // Text read back from the sheet loses its leading ' so it is added again before writing.
-      keep.forEach(function (r) { r[2] = cell_(r[2]); r[4] = cell_(r[4]); r[5] = cell_(r[5]); });
+      keep.forEach(function (r) { r[2] = cell_(r[2]); r[4] = cell_(r[4]); r[5] = cell_(r[5]); if (r[9] !== '') r[9] = "'" + r[9]; });
       sh.getRange(2, 1, n, SEND_HEAD.length).clearContent();
       if (keep.length) sh.getRange(2, 1, keep.length, SEND_HEAD.length).setValues(keep);
       rebuildGuests_();
@@ -118,7 +127,38 @@ function deleteGuests_(body) {
   var del = sheet_(DELETED, DELETED_HEAD), when = new Date();
   var gone = Object.keys(keys).map(function (k) { return [cell_(k), when]; });
   if (gone.length) del.getRange(del.getLastRow() + 1, 1, gone.length, 2).setValues(gone);
+  revokeTokens_(keys, when);   // their cards' QR codes now show "cancelled" at the gate
   return {ok: true, deleted: deleted, totals: totals_()};
+}
+
+// A token from the page, or '' when it is not 12 characters of 0-9 and A-Z without I, L, O, U.
+function tokenText_(v) { v = String(v == null ? '' : v).trim().toUpperCase(); return TOKEN_RE.test(v) ? v : ''; }
+
+// Adds each token not yet in Tokens once: [token, guest name, issued at]. Two phones that made cards for
+// the same guest offline give that guest two tokens; both stay valid and share the guest's admits.
+function addTokens_(list) {
+  if (!list.length) return;
+  var sh = sheet_(TOKENS, TOKEN_HEAD), seen = {};
+  if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues().forEach(function (r) { seen[String(r[0])] = true; });
+  var add = [];
+  list.forEach(function (t) {
+    if (seen[t[0]]) return;
+    seen[t[0]] = true;
+    add.push(["'" + t[0], cell_(t[1]), t[2], '']);   // ' keeps a token such as 0123... as text
+  });
+  if (add.length) sh.getRange(sh.getLastRow() + 1, 1, add.length, TOKEN_HEAD.length).setValues(add);
+}
+
+// Sets Revoked at on every token of these guests ({key_(name): true}) that is not revoked yet.
+function revokeTokens_(keys, when) {
+  var sh = sheet_(TOKENS, TOKEN_HEAD), n = sh.getLastRow() - 1, count = 0;
+  if (n < 1) return 0;
+  var col = sh.getRange(2, 1, n, TOKEN_HEAD.length).getValues().map(function (r) {
+    if (keys[key_(r[1])] && !r[3]) { count++; return [when]; }
+    return [r[3]];
+  });
+  if (count) sh.getRange(2, 4, n, 1).setValues(col);
+  return count;
 }
 
 // Admin only: every guest name in Guests and Not sent yet, so the page can offer them for deletion.
@@ -239,6 +279,7 @@ function totals_() {
   return {guests: n, people: people};
 }
 
+var headOk_ = {};   // tabs whose headings were checked in this run
 function sheet_(name, head) {
   var ss = SpreadsheetApp.getActiveSpreadsheet(), sh = ss.getSheetByName(name);
   if (!sh) {
@@ -246,7 +287,14 @@ function sheet_(name, head) {
     sh.getRange(1, 1, 1, head.length).setValues([head]).setFontWeight('bold');
     sh.setFrozenRows(1);
     if (name === SENDS) { sh.getRange('B:B').setNumberFormat('yyyy-mm-dd hh:mm:ss'); sh.getRange('I:I').setNumberFormat('yyyy-mm-dd hh:mm:ss'); }
+    if (name === TOKENS) sh.getRange('C:D').setNumberFormat('yyyy-mm-dd hh:mm:ss');
+  } else if (!headOk_[name]) {
+    // A tab made by an older version of this script gets its new headings, which are always at the end.
+    var top = sh.getRange(1, 1, 1, head.length).getValues()[0], fill = false;
+    top.forEach(function (v, i) { if (v === '') { top[i] = head[i]; fill = true; } });
+    if (fill) sh.getRange(1, 1, 1, head.length).setValues([top]).setFontWeight('bold');
   }
+  headOk_[name] = true;
   return sh;
 }
 function text_(v, max) { return String(v == null ? '' : v).replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, max); }
