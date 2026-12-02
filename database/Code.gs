@@ -25,7 +25,15 @@
  * POST {"action":"check", "pin":"..."} (admin): {ok:true} when the passphrase is right.
  * POST {"action":"list", "pin":"..."} (admin): {ok, sent:[{name, admits}], notSent:[{name, admits}]}.
  *   The passphrase is set in the Sheet with Invitations (admin) > Set admin passphrase.
- * GET: {"ok":true, "guests":N, "people":N} - totals only; guest names are never sent out.
+ * Gate (the page opened with #gate). "code" is the gate code (Invitations (admin) > Set gate code) or the admin
+ * passphrase; a wrong one waits 2 seconds, with no lockout, before the lock is taken.
+ * POST {"action":"gateList", "code":"..."}: {ok, guests:[{name, admits, tokens:[...], used, lastAt, lastGate}],
+ *   revoked:[...tokens]}. used = people already checked in. A guest with no admits number counts as 1.
+ * POST {"action":"checkin", "code":"...", "rows":[{id, at, name, token, people, gate, device}]}: adds them to
+ *   Check-ins; ids already there are skipped, like Sends. The same 2,000-rows-in-10-minutes cap applies.
+ *   Check-ins - one row per group let in at a gate: ID, Time, Guest name, Token, People, Gate, Device, Received.
+ *   Rows are only ever added. Guests gets "Checked in" (people) and "Over-admitted" (e.g. "4 of 2").
+ * GET: {"ok":true, "guests":N, "people":N, "checkedIn":N} - totals only; guest names are never sent out.
  */
 
 var SENDS = 'Sends', GUESTS = 'Guests', NOT_SENT = 'Not sent yet', LOADED = 'Loaded, not sent';
@@ -34,7 +42,9 @@ var DELETED = 'Deleted', DELETED_HEAD = ['Guest name', 'Deleted at'];
 var SEND_HEAD = ['ID', 'Time sent', 'Guest name', 'Admits', 'How', 'Sent by', 'Device', 'Times', 'Received', 'Token'];
 var TOKENS = 'Tokens', TOKEN_HEAD = ['Token', 'Guest name', 'Issued at', 'Revoked at'];
 var TOKEN_RE = /^[0-9A-HJKMNP-TV-Z]{12}$/;   // Crockford base32: no I, L, O or U
-var GUEST_HEAD = ['Guest name', 'Admits', 'First sent', 'Last sent', 'Times sent', 'How (last)', 'Sent by (last)', 'Sent by (all)'];
+var GUEST_HEAD = ['Guest name', 'Admits', 'First sent', 'Last sent', 'Times sent', 'How (last)', 'Sent by (last)', 'Sent by (all)',
+  'Checked in', 'Over-admitted'];
+var CHECKINS = 'Check-ins', CHECKIN_HEAD = ['ID', 'Time', 'Guest name', 'Token', 'People', 'Gate', 'Device', 'Received'];
 var MAX_ROWS = 500;  // was 1000; the page sends at most 500 at a time
 var HOW_OK = ['PDF', 'Picture', 'Shared', 'Guest list, one PDF', 'Guest list, pictures', 'Guest list, PDFs',
   'Loaded, not sent', 'Earlier record', 'Merged record'];
@@ -52,6 +62,14 @@ function doPost(e) {
       if (body.action === 'check') return json_({ok: true});
       lock.waitLock(30000);
       return json_(body.action === 'delete' ? deleteGuests_(body) : listGuests_(body));
+    }
+    // Gate actions: the gate code (or the admin passphrase) is checked first, the same way.
+    if (body.action === 'gateList' || body.action === 'checkin') {
+      var gp = PropertiesService.getScriptProperties();
+      if (!gateOk_(gp, String(body.code || ''))) return json_({ok: false, error: gateError_(gp)});
+      if (body.action === 'gateList') return json_(gateList_());
+      lock.waitLock(30000);
+      return json_(checkin_(body));
     }
     var rows = Array.isArray(body.rows) ? body.rows.slice(0, MAX_ROWS) : [];
     lock.waitLock(30000);
@@ -91,9 +109,7 @@ function doPost(e) {
         Math.max(1, Math.min(99, parseInt(r.times, 10) || 1)), now, token ? "'" + token : '']);
     });
     // At most 2,000 new rows in 10 minutes. Over that, the page keeps the cards in its queue and tries later.
-    var cache = CacheService.getScriptCache(), used = Number(cache.get('rows10m') || 0);
-    if (add.length && used + add.length > 2000) return json_({ok: false, error: 'busy'});
-    if (add.length) cache.put('rows10m', String(used + add.length), 600);
+    if (!rateOk_(add.length)) return json_({ok: false, error: 'busy'});
     if (add.length) {
       sh.getRange(sh.getLastRow() + 1, 1, add.length, SEND_HEAD.length).setValues(add);
       addTokens_(tokens);
@@ -105,6 +121,81 @@ function doPost(e) {
   } finally {
     lock.releaseLock();
   }
+}
+
+// At most 2,000 new rows (cards and check-ins together) in 10 minutes. Counts n when there is room.
+function rateOk_(n) {
+  if (!n) return true;
+  var cache = CacheService.getScriptCache(), used = Number(cache.get('rows10m') || 0);
+  if (used + n > 2000) return false;
+  cache.put('rows10m', String(used + n), 600);
+  return true;
+}
+
+// Gate only; doPost has already checked the gate code. Ids already in Check-ins are reported as stored.
+function checkin_(body) {
+  var rows = Array.isArray(body.rows) ? body.rows.slice(0, MAX_ROWS) : [];
+  var sh = sheet_(CHECKINS, CHECKIN_HEAD), seen = {};
+  if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues().forEach(function (r) { seen[r[0]] = true; });
+  var now = new Date(), add = [], ids = [];
+  rows.forEach(function (r) {
+    var id = text_(r && r.id, 100);
+    if (!id) return;
+    ids.push(id);
+    var name = text_(r.name, 200);
+    if (seen[id] || !name) return;
+    seen[id] = true;
+    var at = time_(r.at);
+    if (!at || at < EARLIEST || at > now.getTime() + 86400000) at = now.getTime();
+    var people = parseInt(r.people, 10);
+    if (!(people >= 1 && people <= 99)) people = 1;
+    var token = tokenText_(r.token);
+    add.push([id, new Date(at), cell_(name), token ? "'" + token : '', people, cell_(text_(r.gate, 60)), text_(r.device, 40), now]);
+  });
+  if (!rateOk_(add.length)) return {ok: false, error: 'busy'};
+  if (add.length) {
+    sh.getRange(sh.getLastRow() + 1, 1, add.length, CHECKIN_HEAD.length).setValues(add);
+    rebuildGuests_();
+  }
+  return {ok: true, added: add.length, stored: ids, totals: totals_()};
+}
+
+// People checked in per guest key, with the latest time and gate. A check-in belongs to the guest who owns its
+// token (Tokens tab); one with no token, or an unknown one, belongs to the guest with its name.
+function checkedIn_() {
+  var owner = {}, t = sheet_(TOKENS, TOKEN_HEAD), c = sheet_(CHECKINS, CHECKIN_HEAD), out = {};
+  if (t.getLastRow() > 1) t.getRange(2, 1, t.getLastRow() - 1, 2).getValues().forEach(function (r) { owner[String(r[0])] = key_(r[1]); });
+  if (c.getLastRow() > 1) c.getRange(2, 1, c.getLastRow() - 1, CHECKIN_HEAD.length).getValues().forEach(function (r) {
+    var k = owner[String(r[3])] || key_(r[2]), at = time_(r[1]);
+    if (!k) return;
+    var x = out[k] = out[k] || {people: 0, at: 0, gate: ''};
+    x.people += parseInt(r[4], 10) || 0;
+    if (at >= x.at) { x.at = at; x.gate = String(r[5]).replace(/^'/, ''); }
+  });
+  return out;
+}
+function admitsOf_(v) { return parseInt(v, 10) || 1; }   // no admits number on the card counts as 1
+
+// Gate only: every guest whose card was sent, with their valid tokens and how many people are already in,
+// and every cancelled token. The gate phone keeps this list and decides at the gate without internet.
+function gateList_() {
+  var g = sheet_(GUESTS, GUEST_HEAD), n = g.getLastRow() - 1, guests = [], byKey = {}, revoked = [];
+  var inside = checkedIn_();
+  if (n > 0) g.getRange(2, 1, n, 2).getValues().forEach(function (r) {
+    var name = String(r[0]).replace(/^'/, ''), k = key_(name);
+    if (!k || byKey[k]) return;
+    var x = inside[k] || {people: 0, at: 0, gate: ''};
+    byKey[k] = {name: name, admits: admitsOf_(r[1]), tokens: [], used: x.people,
+      lastAt: x.at ? new Date(x.at).toISOString() : '', lastGate: x.gate};
+    guests.push(byKey[k]);
+  });
+  var t = sheet_(TOKENS, TOKEN_HEAD);
+  if (t.getLastRow() > 1) t.getRange(2, 1, t.getLastRow() - 1, TOKEN_HEAD.length).getValues().forEach(function (r) {
+    var tok = String(r[0]), x = byKey[key_(r[1])];
+    if (r[3]) revoked.push(tok);
+    else if (x) x.tokens.push(tok);
+  });
+  return {ok: true, guests: guests, revoked: revoked};
 }
 
 // Admin only; doPost has already checked the passphrase.
@@ -175,13 +266,25 @@ function listGuests_(body) {
 
 // Checks the admin passphrase against Script Properties. No passphrase set = admin actions are off.
 function pinOk_(props, pin) {
-  var hash = props.getProperty('adminPassHash'), salt = props.getProperty('adminPassSalt');
-  if (!hash || !salt) return false;
-  if (sha256_(salt + String(pin).trim()) === hash) return true;
+  if (!props.getProperty('adminPassHash')) return false;
+  if (passOk_(props, 'adminPass', pin)) return true;
   Utilities.sleep(2000);  // slows guessing; there is no lockout, so nobody can lock the admin out
   return false;
 }
 function pinError_(props) { return props.getProperty('adminPassHash') ? 'pin' : 'not-set'; }
+// The gate code, or the admin passphrase. Neither set = the gate is off.
+function gateOk_(props, code) {
+  if (!props.getProperty('gatePassHash') && !props.getProperty('adminPassHash')) return false;
+  if (passOk_(props, 'gatePass', code) || passOk_(props, 'adminPass', code)) return true;
+  Utilities.sleep(2000);
+  return false;
+}
+function gateError_(props) { return props.getProperty('gatePassHash') || props.getProperty('adminPassHash') ? 'pin' : 'not-set'; }
+// prefix 'adminPass' or 'gatePass': checks text against the salted hash in Script Properties.
+function passOk_(props, prefix, text) {
+  var hash = props.getProperty(prefix + 'Hash'), salt = props.getProperty(prefix + 'Salt');
+  return !!(hash && salt && sha256_(salt + String(text).trim()) === hash);
+}
 function key_(name) { return String(name).replace(/^'/, '').replace(/\s+/g, ' ').trim().toLowerCase(); }
 
 function doGet() {
@@ -197,7 +300,25 @@ function onOpen() {
   SpreadsheetApp.getUi().createMenu('Invitations (admin)')
     .addItem('Update guest list', 'adminUpdateGuests')
     .addItem('Set admin passphrase', 'adminSetPassphrase')
+    .addItem('Set gate code', 'adminSetGateCode')
     .addToUi();
+}
+
+// The code the ushers type on the gate phones (the page with #gate). Stored as a salted hash, like the
+// admin passphrase. Setting a new one stops the old one; phones that are already open must type the new one.
+function adminSetGateCode() {
+  var ui = SpreadsheetApp.getUi();
+  var a = ui.prompt('New gate code', 'At least 8 characters. Give it only to the ushers at the gate.', ui.ButtonSet.OK_CANCEL);
+  if (a.getSelectedButton() !== ui.Button.OK) return;
+  var code = a.getResponseText().trim();
+  if (code.length < 8) { ui.alert('Too short. Nothing changed.'); return; }
+  var b = ui.prompt('Type the gate code again', '', ui.ButtonSet.OK_CANCEL);
+  if (b.getSelectedButton() !== ui.Button.OK || b.getResponseText().trim() !== code) { ui.alert('They did not match. Nothing changed.'); return; }
+  var salt = Utilities.getUuid();
+  PropertiesService.getScriptProperties().setProperties({
+    gatePassSalt: salt, gatePassHash: sha256_(salt + code)
+  });
+  ui.alert('Gate code saved.');
 }
 
 // Only people who can edit the Sheet see this menu. The passphrase is stored as a salted hash
@@ -256,7 +377,12 @@ function rebuildGuests_() {
     x.how = how;
     if (who) { x.by = who; if (x.all.indexOf(who) < 0) x.all.push(who); }
   });
-  var out = order.map(function (k) { var x = by[k]; return [cell_(x.name), x.admits, x.first, x.last, x.times, cell_(x.how), cell_(x.by), cell_(x.all.join(', '))]; });
+  var inside = checkedIn_();
+  var out = order.map(function (k) {
+    var x = by[k], m = inside[k] ? inside[k].people : 0, n = admitsOf_(x.admits);
+    return [cell_(x.name), x.admits, x.first, x.last, x.times, cell_(x.how), cell_(x.by), cell_(x.all.join(', ')),
+      m || '', m > n ? m + ' of ' + n : ''];
+  });
   writeTab_(GUESTS, GUEST_HEAD, out);
   var notSent = loadedOrder.filter(function (k) { return !by[k]; })
     .map(function (k) { var x = loaded[k]; return [cell_(x.name), x.admits, x.first, x.last, cell_(x.by)]; });
@@ -274,9 +400,13 @@ function writeTab_(name, head, rows) {
 
 function totals_() {
   var g = sheet_(GUESTS, GUEST_HEAD), n = g.getLastRow() - 1;
-  if (n < 1) return {guests: 0, people: 0};
-  var people = g.getRange(2, 2, n, 1).getValues().reduce(function (s, r) { return s + (parseInt(r[0], 10) || 0); }, 0);
-  return {guests: n, people: people};
+  if (n < 1) return {guests: 0, people: 0, checkedIn: 0};
+  var people = 0, checkedIn = 0;
+  g.getRange(2, 1, n, GUEST_HEAD.length).getValues().forEach(function (r) {
+    people += parseInt(r[1], 10) || 0;
+    checkedIn += parseInt(r[8], 10) || 0;
+  });
+  return {guests: n, people: people, checkedIn: checkedIn};
 }
 
 var headOk_ = {};   // tabs whose headings were checked in this run
@@ -288,6 +418,7 @@ function sheet_(name, head) {
     sh.setFrozenRows(1);
     if (name === SENDS) { sh.getRange('B:B').setNumberFormat('yyyy-mm-dd hh:mm:ss'); sh.getRange('I:I').setNumberFormat('yyyy-mm-dd hh:mm:ss'); }
     if (name === TOKENS) sh.getRange('C:D').setNumberFormat('yyyy-mm-dd hh:mm:ss');
+    if (name === CHECKINS) { sh.getRange('B:B').setNumberFormat('yyyy-mm-dd hh:mm:ss'); sh.getRange('H:H').setNumberFormat('yyyy-mm-dd hh:mm:ss'); }
   } else if (!headOk_[name]) {
     // A tab made by an older version of this script gets its new headings, which are always at the end.
     var top = sh.getRange(1, 1, 1, head.length).getValues()[0], fill = false;
