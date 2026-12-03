@@ -519,6 +519,7 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
 .pass{max-width:520px;margin:12vh auto 0;text-align:center;display:flex;flex-direction:column;gap:14px}
 .pass h1{font-family:var(--script);font-weight:400;font-size:2.6rem;margin:0;color:var(--accent-deep)}
 .pass p{margin:0;font-size:1.25rem;line-height:1.45}
+.pass .pass-name{font-family:var(--script);font-size:2.2rem;line-height:1.2;color:var(--accent-deep)}
 /* Gate check-in (#gate): large type, and full-screen colours the ushers can read at a glance */
 .gate{max-width:560px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
 .gate-top{display:flex;flex-direction:column;gap:4px;padding:12px 16px;border:1.5px solid var(--accent);border-radius:12px;background:var(--panel)}
@@ -549,6 +550,8 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
 </div>
 <section class="pass" id="pass" hidden>
   <h1>Wedding invitation</h1>
+  <p class="pass-name" id="passName" hidden></p>
+  <p id="passAdmits" hidden></p>
   <p>This is your invitation pass. Please show it at the entrance.</p>
 </section>
 <section class="gate" id="gate" hidden>
@@ -723,7 +726,9 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
   var STORE_PREFIX = 'test-';
 
   // A guest who scans their own card's QR with the phone camera opens this page with #g=... at the end.
-  // They see only a short note: no card maker and no other guest's data.
+  // They see only their own name, how many people the card admits, and a short note: no card maker and no
+  // other guest's data. The name and admits come from the link itself (&n= and &a=, see passUrl), so the page
+  // needs no internet. Cards made before these were added have only #g=, and show just the note.
   // The ushers' gate screen is the page opened with #gate.
   function pageMode(){ return /^#g=/.test(location.hash) ? 'pass' : location.hash === '#gate' ? 'gate' : 'maker'; }
   var MODE = pageMode();
@@ -731,6 +736,13 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
   if(MODE === 'pass'){
     document.getElementById('app').hidden = true;
     document.getElementById('pass').hidden = false;
+    var pq = new URLSearchParams(location.hash.slice(1)), pn = (pq.get('n') || '').trim(), pa = (pq.get('a') || '').trim();
+    if(pn){ var pnEl = document.getElementById('passName'); pnEl.textContent = pn; pnEl.hidden = false; }
+    if(pa){
+      var paEl = document.getElementById('passAdmits');
+      paEl.textContent = /^\d+$/.test(pa) ? 'Admits ' + pa + (pa === '1' ? ' person' : ' people') : 'Admits ' + pa;
+      paEl.hidden = false;
+    }
     return;
   }
 
@@ -920,12 +932,19 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
   // The card itself has no QR code. The guest's entry pass (QR code, name, admits) is its own page, the same
   // shape as the card, so it prints on the back of it: page 2 of every PDF, or a second picture.
   var SITE_URL = 'https://jewelmulungi.github.io/invitation-card-maker/test.html';   // test passes open the test page, never the live one
-  function passUrl(token){ return SITE_URL + '#g=' + token; }
-  // Draws the QR for token on canvas context c, in a white square (left, top, size in pixels) that includes a
+  // The link also carries the guest's name and admits, only so the guest sees them when they scan their own
+  // card. The gate never trusts them: it looks the token up in its own guest list.
+  function passUrl(token, name, admits){
+    var u = SITE_URL + '#g=' + token;
+    if(name) u += '&n=' + encodeURIComponent(name);
+    if(admits) u += '&a=' + encodeURIComponent(admits);
+    return u;
+  }
+  // Draws the QR for token (with the guest's name and admits in the link) on canvas context c, in a white square (left, top, size in pixels) that includes a
   // quiet zone of 4 modules. Error correction level M.
-  function drawQr(c, token, left, top, size){
+  function drawQr(c, token, name, admits, left, top, size){
     if(!token || typeof qrcode !== 'function') return;
-    var q = qrcode(0, 'M'); q.addData(passUrl(token)); q.make();
+    var q = qrcode(0, 'M'); q.addData(passUrl(token, name, admits), 'Byte'); q.make();
     var n = q.getModuleCount(), m = Math.max(1, Math.floor(size / (n + 8)));   // whole pixels keep the squares sharp
     var x0 = Math.round(left + (size - m * n) / 2), y0 = Math.round(top + (size - m * n) / 2);
     c.fillStyle = '#ffffff'; c.fillRect(Math.round(left), Math.round(top), Math.round(size), Math.round(size));
@@ -1006,7 +1025,7 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
     pctx.strokeRect(edge, edge, W - 2 * edge, H - 2 * edge);
     pctx.fillStyle = ink; pctx.textAlign = 'center'; pctx.textBaseline = 'alphabetic';
     fitText(pctx, 'Entry pass', FAM.alex, H * 0.1, W * 0.8, W / 2, H * 0.15);
-    drawQr(pctx, token, (W - s) / 2, top, s);
+    drawQr(pctx, token, name, admits, (W - s) / 2, top, s);
     pctx.fillStyle = ink;
     fitText(pctx, name, FAM.alex, H * 0.07, W * 0.86, W / 2, top + s + H * 0.09);
     fitText(pctx, admits ? 'Admits ' + admits : '', FAM.belleza, H * 0.035, W * 0.86, W / 2, top + s + H * 0.15);
