@@ -667,6 +667,8 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
       <button class="btn" id="arcDelete" type="button" hidden disabled>Delete selected guests (admin)</button>
       <button class="btn ghost" id="arcReissue" type="button" hidden disabled>Reissue card for selected guests (admin)</button>
       <button class="btn ghost" id="arcLoadAll" type="button" hidden>Show every guest in the Google Sheet (admin)</button>
+      <button class="btn ghost" id="arcReportXlsx" type="button" hidden>Event report, Excel (admin)</button>
+      <button class="btn ghost" id="arcReportPdf" type="button" hidden>Event report, PDF (admin)</button>
       <button class="link-btn" id="arcClear" type="button" hidden>Clear this record (admin)</button>
     </section>
 
@@ -1567,7 +1569,7 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
   function showAdmin(){
     var on = isAdmin();
     arcClear.hidden = arcDelete.hidden = arcReissue.hidden = !on;
-    arcLoadAll.hidden = !on || !DB_URL;
+    arcLoadAll.hidden = arcReportXlsx.hidden = arcReportPdf.hidden = !on || !DB_URL;
     if(!on){ picked = {}; sheetGuests = null; adminPin = null; }
     showArchive();
     showMerge();
@@ -1687,6 +1689,226 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
       arcStatus.textContent = 'Showing all devices: ' + (res.sent || []).length + ' invited, ' + (res.notSent || []).length + ' not sent yet.';
     }).catch(function(){ arcStatus.textContent = 'Could not reach the Google Sheet.'; });
   });
+  // ---------- event report (admin) ----------
+  // After the event: every guest with how many people came, when and at which gate. "Excel" gives three
+  // sheets (Summary, Guests, Check-ins); "PDF" gives the summary and the guest list, ready to print.
+  // Both are made in this browser from what the Google Sheet sends; the passphrase is checked there.
+  var arcReportXlsx = document.getElementById('arcReportXlsx'), arcReportPdf = document.getElementById('arcReportPdf');
+  function reportData(res){
+    var guests = res.guests.map(function(g){
+      return {name: String(g.name), admits: +g.admits || 1, sentBy: g.sentBy || '', people: 0, first: '', last: '', gates: []};
+    });
+    var extra = {}, checkins = res.checkins.slice().sort(function(a, b){ return a.at < b.at ? -1 : a.at > b.at ? 1 : 0; });
+    checkins.forEach(function(c){
+      var g = c.guest >= 0 ? guests[c.guest] : null, k;
+      // A check-in for a guest no longer in the list (deleted after the event, for example) is kept, marked.
+      if(!g){ k = guestKey(c.name); g = extra[k] = extra[k] || {name: String(c.name), admits: 0, sentBy: '', people: 0, first: '', last: '', gates: [], unlisted: true}; }
+      c.guestName = g.name;
+      g.people += c.people;
+      if(!g.first) g.first = c.at;
+      g.last = c.at;
+      if(c.gate && g.gates.indexOf(c.gate) < 0) g.gates.push(c.gate);
+    });
+    var all = guests.concat(Object.keys(extra).map(function(k){ return extra[k]; }));
+    var s = {guests: guests.length, people: 0, peopleIn: 0, came: 0, full: 0, partly: 0, none: 0, over: 0, overPeople: 0, unlisted: 0, notSent: +res.notSent || 0};
+    all.forEach(function(g){
+      g.status = g.unlisted ? 'Not on the guest list' : !g.people ? 'Did not come' : g.people > g.admits ? 'Over-admitted'
+               : g.people < g.admits ? 'Came, not all' : 'Came';
+      s.peopleIn += g.people;
+      if(g.unlisted){ s.unlisted++; return; }
+      s.people += g.admits;
+      if(g.people) s.came++; else s.none++;
+      if(g.status === 'Came') s.full++;
+      if(g.status === 'Came, not all') s.partly++;
+      if(g.status === 'Over-admitted'){ s.over++; s.full++; s.overPeople += g.people - g.admits; }
+    });
+    all.sort(function(a, b){ return a.name.localeCompare(b.name, undefined, {sensitivity: 'base'}); });
+    // Times in this phone's time zone; the date is left out when every check-in was on the same day.
+    var days = {};
+    checkins.forEach(function(c){ if(c.at) days[localTime(c.at).slice(0, 10)] = 1; });
+    var oneDay = Object.keys(days).length <= 1;
+    function short(iso){ var t = iso ? localTime(iso) : ''; return !t ? '' : oneDay ? t.slice(11, 16) : t.slice(5, 16); }
+    var gates = {}, hours = {};
+    checkins.forEach(function(c){
+      var name = c.gate || '(no gate name)', x = gates[name] = gates[name] || {gate: name, groups: 0, people: 0};
+      x.groups++; x.people += c.people;
+      if(c.at){ var h = localTime(c.at).slice(0, 13); hours[h] = (hours[h] || 0) + c.people; }
+    });
+    return {at: res.at, guests: all, checkins: checkins, s: s, short: short,
+      gates: Object.keys(gates).sort().map(function(k){ return gates[k]; }),
+      hours: Object.keys(hours).sort().map(function(h){
+        var from = +h.slice(11, 13), label = pad(from) + ':00 to ' + pad((from + 1) % 24) + ':00';
+        return {hour: oneDay ? label : h.slice(5, 10) + ' ' + label, people: hours[h]};
+      })};
+  }
+  function reportSummary(r){
+    var s = r.s, pct = s.people ? ' (' + Math.round(s.peopleIn * 100 / s.people) + '%)' : '';
+    var rows = [
+      ['Report made', localTime(r.at).slice(0, 16)],
+      ['Guests invited (cards sent)', s.guests],
+      ['People invited (admits)', s.people],
+      ['People who came', s.peopleIn + ' of ' + s.people + pct],
+      ['Guests who came', s.came],
+      ['   with all their people', s.full],
+      ['   with only some of their people', s.partly],
+      ['Guests who did not come', s.none],
+      ['Over-admitted cards', s.over + (s.over ? ' (' + s.overPeople + (s.overPeople === 1 ? ' extra person)' : ' extra people)') : '')]];
+    if(s.unlisted) rows.push(['Check-ins for guests not in the guest list', s.unlisted]);
+    rows.push(['Names on guest lists never sent a card', s.notSent]);
+    return rows;
+  }
+  function xmlText(v){
+    return String(v).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '')
+      .replace(/[&<>"]/g, function(c){ return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]; });
+  }
+  // A plain .xlsx: each sheet is {name, widths, rows, bold: {row index: true}, freeze}; a cell is text or a number.
+  // Text is stored as inline strings, so a name such as "=..." is never read as a formula.
+  function xlsxBlob(sheets){
+    var enc = new TextEncoder(), NS = 'http://schemas.openxmlformats.org/', XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
+    function col(i){ var s = ''; i++; while(i){ var m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = (i - m - 1) / 26; } return s; }
+    var files = [], rels = [], types = [];
+    sheets.forEach(function(sh, n){
+      var x = XML + '<worksheet xmlns="' + NS + 'spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0">' +
+        (sh.freeze ? '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>' : '') + '</sheetView></sheetViews><cols>' +
+        sh.widths.map(function(w, i){ return '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + w + '" customWidth="1"/>'; }).join('') +
+        '</cols><sheetData>' + sh.rows.map(function(row, ri){
+          var st = sh.bold[ri] ? ' s="1"' : '';
+          return '<row r="' + (ri + 1) + '">' + row.map(function(v, ci){
+            if(v === '' || v == null) return '';
+            var ref = ' r="' + col(ci) + (ri + 1) + '"' + st;
+            return typeof v === 'number' ? '<c' + ref + '><v>' + v + '</v></c>'
+              : '<c' + ref + ' t="inlineStr"><is><t xml:space="preserve">' + xmlText(v) + '</t></is></c>';
+          }).join('') + '</row>';
+        }).join('') + '</sheetData></worksheet>';
+      files.push({name: 'xl/worksheets/sheet' + (n + 1) + '.xml', data: enc.encode(x)});
+      rels.push('<Relationship Id="rId' + (n + 1) + '" Type="' + NS + 'officeDocument/2006/relationships/worksheet" Target="worksheets/sheet' + (n + 1) + '.xml"/>');
+      types.push('<Override PartName="/xl/worksheets/sheet' + (n + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>');
+    });
+    rels.push('<Relationship Id="rId' + (sheets.length + 1) + '" Type="' + NS + 'officeDocument/2006/relationships/styles" Target="styles.xml"/>');
+    var font = '<sz val="11"/><name val="Calibri"/>';
+    return new Blob([makeZip([
+      {name: '[Content_Types].xml', data: enc.encode(XML + '<Types xmlns="' + NS + 'package/2006/content-types">' +
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' + types.join('') + '</Types>')},
+      {name: '_rels/.rels', data: enc.encode(XML + '<Relationships xmlns="' + NS + 'package/2006/relationships"><Relationship Id="rId1" Type="' + NS +
+        'officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>')},
+      {name: 'xl/workbook.xml', data: enc.encode(XML + '<workbook xmlns="' + NS + 'spreadsheetml/2006/main" xmlns:r="' + NS + 'officeDocument/2006/relationships"><sheets>' +
+        sheets.map(function(sh, n){ return '<sheet name="' + xmlText(sh.name) + '" sheetId="' + (n + 1) + '" r:id="rId' + (n + 1) + '"/>'; }).join('') + '</sheets></workbook>')},
+      {name: 'xl/_rels/workbook.xml.rels', data: enc.encode(XML + '<Relationships xmlns="' + NS + 'package/2006/relationships">' + rels.join('') + '</Relationships>')},
+      {name: 'xl/styles.xml', data: enc.encode(XML + '<styleSheet xmlns="' + NS + 'spreadsheetml/2006/main"><fonts count="2"><font>' + font + '</font><font><b/>' + font + '</font></fonts>' +
+        '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>' +
+        '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>' +
+        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+        '<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs>' +
+        '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>')}
+    ].concat(files))], {type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+  }
+  function reportFileName(r, ext){ return 'Event report - ' + localTime(r.at).slice(0, 16).replace(':', '') + '.' + ext; }
+  function reportXlsx(r){
+    var bold = {0: true}, rows = [['Wedding check-in report']].concat(reportSummary(r));
+    rows.push([]); bold[rows.length] = true; rows.push(['By gate', 'Groups let in', 'People']);
+    r.gates.forEach(function(g){ rows.push([g.gate, g.groups, g.people]); });
+    if(!r.gates.length) rows.push(['No check-ins yet']);
+    rows.push([]); bold[rows.length] = true; rows.push(['By hour', 'People']);
+    r.hours.forEach(function(h){ rows.push([h.hour, h.people]); });
+    function full(iso){ return iso ? localTime(iso).slice(0, 16) : ''; }
+    var guests = [['Guest name', 'Admits', 'People in', 'Status', 'First arrived', 'Last arrived', 'Gate', 'Card sent by']].concat(r.guests.map(function(g){
+      return [g.name, g.unlisted ? '' : g.admits, g.people, g.status, full(g.first), g.last !== g.first ? full(g.last) : '', g.gates.join(', '), g.sentBy];
+    }));
+    var checkins = [['Time', 'Guest name', 'People', 'Gate']].concat(r.checkins.map(function(c){ return [full(c.at), c.guestName, c.people, c.gate]; }));
+    var blob = xlsxBlob([
+      {name: 'Summary', widths: [42, 22, 10], rows: rows, bold: bold},
+      {name: 'Guests', widths: [34, 8, 10, 20, 17, 17, 18, 24], rows: guests, bold: {0: true}, freeze: true},
+      {name: 'Check-ins', widths: [17, 34, 8, 18], rows: checkins, bold: {0: true}, freeze: true}]);
+    return plainDownload(blob, reportFileName(r, 'xlsx'), 'Saved the event report (' + r.guests.length + ' guests, ' + r.checkins.length +
+      ' check-ins). Check your Downloads. It opens in Excel, or in Google Sheets with File > Import.');
+  }
+  function reportPdf(r){
+    var jsPDF = window.jspdf && window.jspdf.jsPDF;
+    if(!jsPDF) return 'Could not create the file. Refresh the page and try again.';
+    var doc = new jsPDF({unit: 'pt', format: 'a4', compress: true}), W = 595.28, H = 841.89, M = 40, y = M;
+    // The PDF's built-in font has only Western European letters: accents are dropped, other letters become ?.
+    function t(v){
+      return String(v).replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, '-')
+        .normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^\x20-\x7e\xa0-\xff]/g, '?');
+    }
+    function fit(v, w){ v = t(v); if(doc.getTextWidth(v) <= w) return v; while(v && doc.getTextWidth(v + '...') > w) v = v.slice(0, -1); return v + '...'; }
+    function room(h, again){ if(y + h > H - M){ doc.addPage(); y = M; if(again) again(); } }
+    function heading(text){ room(60); y += 10; doc.setFont('helvetica', 'bold'); doc.setFontSize(13); doc.setTextColor(0); doc.text(t(text), M, y); y += 18; }
+    function table(cols, rows, colour){
+      function head(){
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(9.5); doc.setTextColor(0);
+        var x = M; cols.forEach(function(c, i){ doc.text(t(c.title), c.right ? x + c.w - 4 : x + (i ? 6 : 0), y, c.right ? {align: 'right'} : undefined); x += c.w; });
+        doc.setDrawColor(150); doc.line(M, y + 4, W - M, y + 4); y += 16;
+        doc.setFont('helvetica', 'normal');
+      }
+      head();
+      rows.forEach(function(row, ri){
+        room(14, head);
+        var x = M, c = colour ? colour(ri) : 0;
+        doc.setFontSize(9.5);
+        if(Array.isArray(c)) doc.setTextColor(c[0], c[1], c[2]); else doc.setTextColor(c);
+        row.forEach(function(v, i){
+          var col = cols[i], s = fit(v === '' || v == null ? '' : v, col.w - 6);
+          doc.text(s, col.right ? x + col.w - 4 : x + (i ? 6 : 0), y, col.right ? {align: 'right'} : undefined);
+          x += col.w;
+        });
+        y += 14;
+      });
+      doc.setTextColor(0);
+    }
+    doc.setProperties({title: 'Wedding check-in report'});
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(18); doc.text('Wedding check-in report', M, y + 6); y += 30;
+    doc.setFontSize(11);
+    reportSummary(r).forEach(function(row){
+      doc.setFont('helvetica', 'normal'); doc.text(t(row[0].trim()), M + (/^ /.test(row[0]) ? 14 : 0), y);
+      doc.setFont('helvetica', 'bold'); doc.text(t(row[1]), M + 260, y); y += 16;
+    });
+    if(r.gates.length){
+      heading('By gate');
+      table([{title: 'Gate', w: 200}, {title: 'Groups let in', w: 90, right: 1}, {title: 'People', w: 70, right: 1}],
+        r.gates.map(function(g){ return [g.gate, g.groups, g.people]; }));
+      heading('By hour');
+      table([{title: 'Hour', w: 200}, {title: 'People', w: 70, right: 1}], r.hours.map(function(h){ return [h.hour, h.people]; }));
+    }
+    heading('Guests');
+    var STATUS_COLOUR = {'Did not come': [120, 120, 120], 'Over-admitted': [176, 0, 32], 'Not on the guest list': [176, 0, 32]};
+    table([{title: 'Guest name', w: 185}, {title: 'Admits', w: 42, right: 1}, {title: 'In', w: 36, right: 1}, {title: 'Status', w: 114},
+           {title: 'Arrived', w: 58}, {title: 'Gate', w: 80}],
+      r.guests.map(function(g){ return [g.name, g.unlisted ? '' : g.admits, g.people, g.status, r.short(g.first), g.gates.join(', ')]; }),
+      function(i){ return STATUS_COLOUR[r.guests[i].status] || 0; });
+    var pages = doc.getNumberOfPages();
+    for(var p = 1; p <= pages; p++){
+      doc.setPage(p); doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor(110);
+      doc.text(t('Wedding check-in report, ' + localTime(r.at).slice(0, 16) + '   Page ' + p + ' of ' + pages), W / 2, H - 22, {align: 'center'});
+    }
+    return plainDownload(doc.output('blob'), reportFileName(r, 'pdf'), 'Saved the event report (' + r.guests.length + ' guests). Check your Downloads.');
+  }
+  function eventReport(btn, make){
+    if(!DB_URL){ arcStatus.textContent = 'The event report needs the shared Google Sheet.'; return; }
+    if(navigator.onLine === false){ arcStatus.textContent = 'No internet connection. The report comes from the Google Sheet.'; return; }
+    var pin = adminPin || askPin('to download the event report');
+    if(pin === null) return;
+    btn.disabled = true;
+    arcStatus.textContent = 'Getting the check-ins from the Google Sheet…';
+    adminCall({action: 'report', pin: pin}).then(function(res){
+      if(res && res.ok && Array.isArray(res.guests) && Array.isArray(res.checkins)){
+        adminPin = pin;
+        try{ arcStatus.textContent = make(reportData(res)); track('record: event report', 'record'); }
+        catch(e){ arcStatus.textContent = 'Could not create the report file. Refresh the page and try again.'; }
+      } else if(res && res.ok){
+        arcStatus.textContent = 'The Google Sheet script is an older version that cannot make the report. In Apps Script use Deploy > Manage deployments > Edit > New version > Deploy, then try again.';
+      } else {
+        var e = res && res.error;
+        if(e === 'pin' || e === 'not-set') adminPin = null;
+        arcStatus.textContent = e === 'pin' || e === 'not-set' ? pinMessage(res) : 'The Google Sheet could not make the report.';
+      }
+    }).catch(function(){ arcStatus.textContent = 'Could not reach the Google Sheet. Try again in a moment.'; })
+      .then(function(){ btn.disabled = false; });
+  }
+  arcReportXlsx.addEventListener('click', function(){ eventReport(arcReportXlsx, reportXlsx); });
+  arcReportPdf.addEventListener('click', function(){ eventReport(arcReportPdf, reportPdf); });
   arcClear.addEventListener('click', function(){
     if(!DB_URL){ arcStatus.textContent = 'Clearing needs the shared Google Sheet, which checks the admin passphrase.'; return; }
     if(navigator.onLine === false){ arcStatus.textContent = 'No internet connection. The passphrase can only be checked online.'; return; }

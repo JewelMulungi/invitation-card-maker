@@ -76,4 +76,6 @@ This is being tried in `test.html` (with a test copy of the Sheet) and is not in
 
 **After the last guest: End event.** On each gate phone tap **End event**. It uploads anything waiting and then deletes the guest list and the check-ins from the phone. Without internet, it refuses while check-ins are still waiting; try again with signal.
 
+**Event report.** Open the page with `#admin`, open "Invited guests record" and tap **Event report, Excel (admin)** or **Event report, PDF (admin)**; it asks for the admin passphrase. The Excel file has three sheets: **Summary** (guests and people invited, people who came, guests who came with all or some of their people, who did not come, over-admitted cards, people by gate and by hour), **Guests** (each guest's admits, people in, status, first and last arrival, gates, who sent the card) and **Check-ins** (every group let in, with time and gate). The PDF has the summary and the guest list, ready to print. Times are in the phone's time zone. It can be downloaded at any time, also during the event; it needs internet and the updated `Code.gs` (Deploy > Manage deployments > Edit > New version).
+
 **After the wedding.** Choose **Invitations (admin) > Set gate code** again and set a new code nobody knows, so the old one no longer opens the guest list. The **Check-ins** tab stays as the record of who came.

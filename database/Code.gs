@@ -28,6 +28,9 @@
  *   before the reissue that reaches the Sheet later (a phone that was offline) is stored as cancelled too.
  *   A card upload answers with revoked:[...] for any of its tokens that are cancelled, so the phone makes a new one.
  * POST {"action":"list", "pin":"..."} (admin): {ok, sent:[{name, admits}], notSent:[{name, admits}]}.
+ * POST {"action":"report", "pin":"..."} (admin, "Event report"): {ok, at, notSent:N, guests:[{name, admits, sentBy}],
+ *   checkins:[{at, guest, name, people, gate}]}. guest is the index in guests of the guest the check-in belongs to
+ *   (by token, else by name), or -1 when that guest is no longer in Guests. The page makes the Excel and PDF files.
  *   The passphrase is set in the Sheet with Invitations (admin) > Set admin passphrase.
  * Gate (the page opened with #gate). "code" is the gate code (Invitations (admin) > Set gate code) or the admin
  * passphrase; a wrong one waits 2 seconds, with no lockout, before the lock is taken.
@@ -60,12 +63,14 @@ function doPost(e) {
     var body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     // Admin actions: the passphrase is checked before taking the lock, so the 2-second wait after a
     // wrong one never holds up anyone's card uploads.
-    if (body.action === 'delete' || body.action === 'list' || body.action === 'check' || body.action === 'revoke') {
+    if (body.action === 'delete' || body.action === 'list' || body.action === 'check' || body.action === 'revoke' ||
+        body.action === 'report') {
       var props = PropertiesService.getScriptProperties();
       if (!pinOk_(props, String(body.pin || ''))) return json_({ok: false, error: pinError_(props)});
       if (body.action === 'check') return json_({ok: true});
       lock.waitLock(30000);
       if (body.action === 'revoke') return json_(revokeGuests_(body));
+      if (body.action === 'report') return json_(report_());
       return json_(body.action === 'delete' ? deleteGuests_(body) : listGuests_(body));
     }
     // Gate actions: the gate code (or the admin passphrase) is checked first, the same way.
@@ -283,6 +288,28 @@ function listGuests_(body) {
     });
   }
   return {ok: true, sent: read(GUESTS, GUEST_HEAD), notSent: read(NOT_SENT, NOT_SENT_HEAD)};
+}
+
+// Admin only: every guest and every check-in, for the event report. A check-in belongs to the guest who owns its
+// token, else to the guest with its name, the same way as checkedIn_. Times are ISO; the page shows local time.
+function report_() {
+  var g = sheet_(GUESTS, GUEST_HEAD), n = g.getLastRow() - 1, guests = [], index = {};
+  if (n > 0) g.getRange(2, 1, n, GUEST_HEAD.length).getValues().forEach(function (r) {
+    var name = String(r[0]).replace(/^'/, ''), k = key_(name);
+    if (!k || k in index) return;
+    index[k] = guests.length;
+    guests.push({name: name, admits: admitsOf_(r[1]), sentBy: String(r[7]).replace(/^'/, '')});
+  });
+  var owner = {}, t = sheet_(TOKENS, TOKEN_HEAD), c = sheet_(CHECKINS, CHECKIN_HEAD), checkins = [];
+  if (t.getLastRow() > 1) t.getRange(2, 1, t.getLastRow() - 1, 2).getValues().forEach(function (r) { owner[String(r[0])] = key_(r[1]); });
+  if (c.getLastRow() > 1) c.getRange(2, 1, c.getLastRow() - 1, CHECKIN_HEAD.length).getValues().forEach(function (r) {
+    var name = String(r[2]).replace(/^'/, ''), k = owner[String(r[3]).replace(/^'/, '')] || key_(name), at = time_(r[1]);
+    if (!k) return;
+    checkins.push({at: at ? new Date(at).toISOString() : '', guest: k in index ? index[k] : -1, name: name,
+      people: parseInt(r[4], 10) || 0, gate: String(r[5]).replace(/^'/, '')});
+  });
+  var ns = sheet_(NOT_SENT, NOT_SENT_HEAD);
+  return {ok: true, at: new Date().toISOString(), guests: guests, checkins: checkins, notSent: Math.max(0, ns.getLastRow() - 1)};
 }
 
 // Checks the admin passphrase against Script Properties. No passphrase set = admin actions are off.
