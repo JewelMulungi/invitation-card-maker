@@ -820,7 +820,7 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
   // leave it empty to keep the record on this device only. Cards made offline wait in a queue in this
   // browser and are uploaded when the connection is back. Each card has an id, so a retry never adds it twice.
   // test.html: the test copy of the Sheet goes here (<TEST_SHEET_URL>). Never the live Sheet's URL from index.html.
-  var DB_URL = '';
+  var DB_URL = 'https://script.google.com/macros/s/AKfycbxalXgWPHTGaNYJJLbbkIAiN-bVld369Qrgd2ENuSL4GbSDhZuyy-ClHI0VpwigY1Ii/exec';
   var DEVICE_KEY = 'invited-device', QUEUE_KEY = 'invited-db-queue', BACKFILL_KEY = 'invited-db-backfilled';
   var dbTotals = null, dbBusy = false, dbError = '';
   if(MODE === 'gate'){ startGate(); return; }   // the gate screen only (see 'gate check-in' at the end)
