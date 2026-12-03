@@ -520,6 +520,12 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
 .pass h1{font-family:var(--script);font-weight:400;font-size:2.6rem;margin:0;color:var(--accent-deep)}
 .pass p{margin:0;font-size:1.25rem;line-height:1.45}
 .pass .pass-name{font-family:var(--script);font-size:2.2rem;line-height:1.2;color:var(--accent-deep)}
+.pass .pass-qr{width:min(72vw,300px);height:auto;margin:0 auto;image-rendering:pixelated;background:#fff;border-radius:8px}
+.pass-counts{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.pass-counts div{display:flex;flex-direction:column;gap:2px;padding:10px 4px;border:1.5px solid var(--accent);border-radius:12px;background:var(--panel)}
+.pass-counts b{font-size:1.8rem;color:var(--accent-deep);font-variant-numeric:tabular-nums}
+.pass-counts span{font-size:.95rem}
+.pass .pass-note{font-size:1rem;opacity:.8}
 /* Gate check-in (#gate): large type, and full-screen colours the ushers can read at a glance */
 .gate{max-width:560px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
 .gate-top{display:flex;flex-direction:column;gap:4px;padding:12px 16px;border:1.5px solid var(--accent);border-radius:12px;background:var(--panel)}
@@ -551,8 +557,14 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
 <section class="pass" id="pass" hidden>
   <h1>Wedding invitation</h1>
   <p class="pass-name" id="passName" hidden></p>
-  <p id="passAdmits" hidden></p>
-  <p>This is your invitation pass. Please show it at the entrance.</p>
+  <canvas class="pass-qr" id="passQr" width="10" height="10" role="img" aria-label="Your entry pass QR code" hidden></canvas>
+  <div class="pass-counts" id="passCounts" hidden>
+    <div><b id="passAdmits"></b><span>Admits</span></div>
+    <div><b id="passIn"></b><span>Checked in</span></div>
+    <div><b id="passLeft"></b><span>Not yet in</span></div>
+  </div>
+  <p class="pass-note" id="passNote" hidden></p>
+  <p>This is your invitation pass. Please show it, on the card or on this screen, at the entrance.</p>
 </section>
 <section class="gate" id="gate" hidden>
   <header><h1>Gate check-in</h1></header>
@@ -726,24 +738,63 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
   var STORE_PREFIX = 'test-';
 
   // A guest who scans their own card's QR with the phone camera opens this page with #g=... at the end.
-  // They see only their own name, how many people the card admits, and a short note: no card maker and no
-  // other guest's data. The name and admits come from the link itself (&n= and &a=, see passUrl), so the page
-  // needs no internet. Cards made before these were added have only #g=, and show just the note.
+  // They see only their own pass: the same QR code, their name, how many people the card admits, how many are
+  // already checked in and how many are not yet. No card maker and no other guest's data. The name and admits
+  // come from the link (&n= and &a=, see passUrl), so they show without internet; the check-in counts come from
+  // the Sheet ("pass" in database/Code.gs), which answers for this one token only. Cards made before &n= and &a=
+  // were added have only #g=, and get their name and admits from the Sheet.
   // The ushers' gate screen is the page opened with #gate.
   function pageMode(){ return /^#g=/.test(location.hash) ? 'pass' : location.hash === '#gate' ? 'gate' : 'maker'; }
   var MODE = pageMode();
+  // The Apps Script web app of the Google Sheet (see 'shared database' below).
+  // test.html: the test copy of the Sheet goes here (<TEST_SHEET_URL>). Never the live Sheet's URL from index.html.
+  var DB_URL = 'https://script.google.com/macros/s/AKfycbxalXgWPHTGaNYJJLbbkIAiN-bVld369Qrgd2ENuSL4GbSDhZuyy-ClHI0VpwigY1Ii/exec';
   window.addEventListener('hashchange', function(){ if(pageMode() !== MODE) location.reload(); });
   if(MODE === 'pass'){
     document.getElementById('app').hidden = true;
     document.getElementById('pass').hidden = false;
-    var pq = new URLSearchParams(location.hash.slice(1)), pn = (pq.get('n') || '').trim(), pa = (pq.get('a') || '').trim();
-    if(pn){ var pnEl = document.getElementById('passName'); pnEl.textContent = pn; pnEl.hidden = false; }
-    if(pa){
-      var paEl = document.getElementById('passAdmits');
-      paEl.textContent = /^\d+$/.test(pa) ? 'Admits ' + pa + (pa === '1' ? ' person' : ' people') : 'Admits ' + pa;
-      paEl.hidden = false;
-    }
+    startPass();
     return;
+  }
+
+  // ---------- the guest's own pass (#g=) ----------
+  function startPass(){
+    function $(id){ return document.getElementById(id); }
+    var pq = new URLSearchParams(location.hash.slice(1));
+    var token = (pq.get('g') || '').trim().toUpperCase(), linkName = (pq.get('n') || '').trim();
+    var linkAdmits = parseInt((pq.get('a') || '').replace(/\D+/g, ''), 10) || 0;
+    // The same QR code as on the card: this page's own address, which is what the card's QR holds.
+    if(typeof qrcode === 'function'){
+      var q = qrcode(0, 'M'); q.addData(location.href); q.make();
+      var n = q.getModuleCount(), m = 8, size = (n + 8) * m, cv = $('passQr'), c = cv.getContext('2d');
+      cv.width = cv.height = size;
+      c.fillStyle = '#ffffff'; c.fillRect(0, 0, size, size); c.fillStyle = '#000000';
+      for(var r = 0; r < n; r++) for(var k = 0; k < n; k++) if(q.isDark(r, k)) c.fillRect((k + 4) * m, (r + 4) * m, m, m);
+      cv.hidden = false;
+    }
+    function show(name, admits, used){
+      if(name){ $('passName').textContent = name; $('passName').hidden = false; }
+      if(!admits) return;
+      $('passAdmits').textContent = admits;
+      $('passIn').textContent = used == null ? '–' : used;
+      $('passLeft').textContent = used == null ? '–' : Math.max(0, admits - used);
+      $('passCounts').hidden = false;
+    }
+    function note(text){ $('passNote').textContent = text; $('passNote').hidden = !text; }
+    show(linkName, linkAdmits, null);
+    if(!DB_URL || !token){ return; }
+    note('Checking who is already in…');
+    fetch(DB_URL, {method: 'POST', headers: {'Content-Type': 'text/plain;charset=utf-8'}, body: JSON.stringify({action: 'pass', token: token})})
+      .then(function(res){ return res.json(); })
+      .then(function(res){
+        if(!res || !res.ok || res.found === undefined) throw new Error('no answer');
+        if(!res.found){ note('Your card is not in the guest list yet, so the number checked in cannot be shown. Your card still works at the entrance once it is.'); return; }
+        show(res.name || linkName, res.admits, res.used);
+        if(res.cancelled){ note('This card was cancelled. Ask the organiser for your new card.'); return; }
+        var left = Math.max(0, res.admits - res.used), at = new Date();
+        note((left ? '' : 'Everyone on this card is in. ') + 'Updated at ' + ('0' + at.getHours()).slice(-2) + ':' + ('0' + at.getMinutes()).slice(-2) + '.');
+      })
+      .catch(function(){ note('The number checked in could not be loaded. Check your internet and open this page again.'); });
   }
 
   // Activity tracking (GoatCounter). Events are dropped quietly if the counter is blocked or not loaded.
@@ -833,8 +884,7 @@ input[type=color]{height:48px;padding:4px;cursor:pointer}
   // end up in one place. Set DB_URL to the Apps Script web app URL (see database/Code.gs and README.md);
   // leave it empty to keep the record on this device only. Cards made offline wait in a queue in this
   // browser and are uploaded when the connection is back. Each card has an id, so a retry never adds it twice.
-  // test.html: the test copy of the Sheet goes here (<TEST_SHEET_URL>). Never the live Sheet's URL from index.html.
-  var DB_URL = 'https://script.google.com/macros/s/AKfycbxalXgWPHTGaNYJJLbbkIAiN-bVld369Qrgd2ENuSL4GbSDhZuyy-ClHI0VpwigY1Ii/exec';
+  // DB_URL is set near the top of the script (the guest's pass page uses it too).
   var DEVICE_KEY = 'invited-device', QUEUE_KEY = 'invited-db-queue', BACKFILL_KEY = 'invited-db-backfilled';
   var dbTotals = null, dbBusy = false, dbError = '';
   if(MODE === 'gate'){ startGate(); return; }   // the gate screen only (see 'gate check-in' at the end)

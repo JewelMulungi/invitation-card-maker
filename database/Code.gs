@@ -40,6 +40,9 @@
  *   Check-ins; ids already there are skipped, like Sends. The same 2,000-rows-in-10-minutes cap applies.
  *   Check-ins - one row per group let in at a gate: ID, Time, Guest name, Token, People, Gate, Device, Received.
  *   Rows are only ever added. Guests gets "Checked in" (people) and "Over-admitted" (e.g. "4 of 2").
+ * POST {"action":"pass", "token":"..."} (no passphrase: the guest's own page, opened from their card's QR):
+ *   {ok, found, name, admits, used, cancelled} for that one token only. found is false when the token is not in
+ *   Tokens (yet). The token is the secret: 12 random characters, so no one can guess another guest's.
  * GET: {"ok":true, "guests":N, "people":N, "checkedIn":N} - totals only; guest names are never sent out.
  */
 
@@ -81,6 +84,8 @@ function doPost(e) {
       lock.waitLock(30000);
       return json_(checkin_(body));
     }
+    // A guest's own pass page: read only, so no lock.
+    if (body.action === 'pass') return json_(pass_(body));
     var rows = Array.isArray(body.rows) ? body.rows.slice(0, MAX_ROWS) : [];
     lock.waitLock(30000);
     var sh = sheet_(SENDS, SEND_HEAD);
@@ -206,6 +211,25 @@ function gateList_() {
     else if (x) x.tokens.push(tok);
   });
   return {ok: true, guests: guests, revoked: revoked};
+}
+
+// The guest's own pass page: name, admits and people already in for one token, and whether it was cancelled.
+function pass_(body) {
+  var tok = tokenText_(body.token), t = sheet_(TOKENS, TOKEN_HEAD), name = '', cancelled = false;
+  if (!tok) return {ok: true, found: false};
+  if (t.getLastRow() > 1) t.getRange(2, 1, t.getLastRow() - 1, TOKEN_HEAD.length).getValues().forEach(function (r) {
+    if (String(r[0]).replace(/^'/, '') !== tok) return;
+    name = String(r[1]).replace(/^'/, ''); cancelled = !!r[3];
+  });
+  if (!name) return {ok: true, found: false};
+  var k = key_(name), admits = 0, g = sheet_(GUESTS, GUEST_HEAD), n = g.getLastRow() - 1;
+  if (n > 0) g.getRange(2, 1, n, 2).getValues().some(function (r) {
+    if (key_(String(r[0]).replace(/^'/, '')) !== k) return false;
+    name = String(r[0]).replace(/^'/, ''); admits = admitsOf_(r[1]); return true;
+  });
+  if (!admits) return {ok: true, found: false};   // the guest was deleted
+  var x = checkedIn_()[k] || {people: 0};
+  return {ok: true, found: true, name: name, admits: admits, used: x.people, cancelled: cancelled};
 }
 
 // Admin only; doPost has already checked the passphrase.
